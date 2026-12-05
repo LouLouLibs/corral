@@ -27,10 +27,19 @@ let
     packages = map (n: pkgs.rPackages.${n}) rPackages;
   };
 
+  # Just the proxy binary. The launcher package lists its OCaml libraries
+  # as propagatedBuildInputs, which would pull every one of them (with
+  # -dev and -doc outputs) into the image although the executable is
+  # linked statically against them; a copy keeps only what it references
+  # at run time (libc, gmp, libev, ...).
+  egressProxy = pkgs.runCommand "vm-egress-proxy" { } ''
+    install -Dm755 ${vmLauncherPkg}/bin/vm-egress-proxy $out/bin/vm-egress-proxy
+  '';
+
   # Always present, whatever the policy lists: a shell, coreutils, the CA
   # bundle, and vm-egress-proxy (the apptainer backend runs it on the host
   # side of the cage from this same image, so its version matches).
-  base = with pkgs; [ bashInteractive coreutils cacert vmLauncherPkg ];
+  base = with pkgs; [ bashInteractive coreutils cacert egressProxy ];
 
   # One merged /bin and /share. Collisions between tools (two packages
   # shipping the same helper) are not an error here, as on the guest PATH.
