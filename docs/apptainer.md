@@ -33,6 +33,17 @@ On the cluster, nothing is built; you only pull:
 apptainer pull myproject-tools.sif docker://ghcr.io/myorg/myproject-tools:latest
 ```
 
+Or build it on the cluster itself, if Nix runs there (for example in an
+unprivileged `nixos/nix` Apptainer sandbox with `sandbox = false`), and
+convert the archive directly. Apptainer's `docker-archive:` reader wants the
+outer tar uncompressed, and mksquashfs is much faster with a node-local
+temp dir:
+
+```bash
+nix build .#agent-image && gunzip -c result > image.tar
+APPTAINER_TMPDIR=$TMPDIR apptainer build myproject-tools.sif docker-archive://image.tar
+```
+
 The tool list is part of the image. Changing `tools` means a new image.
 
 **2. The transcriber.** `vm-launcher apptainer` reads the policy and writes a
