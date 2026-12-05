@@ -45,6 +45,10 @@ Usage:
                             entry, per-project symlink, and any stale
                             /run state dir + orphaned virtiofsds);
                             refuses running sessions
+  vm-launcher apptainer ...
+                            run the policy as an Apptainer instance under
+                            Slurm, for hosts without KVM (see
+                            `vm-launcher apptainer --help`)
   vm-launcher clean --exited
                             delete every session that is not running
                             (states "exited" and "stale")
@@ -554,6 +558,252 @@ let interactive_default () =
       in
       if ans = "y" then true else exit 0
 
+(* --- apptainer backend (#18) ---------------------------------------- *)
+
+let apptainer_usage =
+  {|usage:
+  vm-launcher apptainer --policy PATH --image REF [OPTIONS] [--print]
+  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --submit
+  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --attach-to JOBID
+  vm-launcher apptainer --policy PATH [--project DIR] shell
+
+Run a policy as an Apptainer instance under Slurm instead of a microVM.
+  --print            print the job script; stage nothing (default)
+  --submit           stage the session and sbatch the job
+  --attach-to JOBID  stage the session and run it inside an existing
+                     allocation (srun --overlap); that job's CPUs and
+                     memory apply, not policy.resources
+  shell              open a login shell in the running instance
+
+Options:
+  --image REF        SIF path or docker://... built by mkImage
+                     (default: $VM_LAUNCHER_IMAGE)
+  --project DIR      host dir bound at /work (default: the policy's project
+                     if it exists here, else the current directory)
+  --time T  --partition P  --account A
+                     passed to sbatch
+  --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
+  --egress MODE      fenced (default), unfenced or airgap, as for a VM
+  --bind SRC[:DST[:ro]]
+                     extra bind, repeatable (e.g. the target of a symlink
+                     inside the project)
+
+A policy that imports the contract from the NixOS host path is exported
+against $VM_LAUNCHER_CONTRACT (or <prefix>/share/vm-launcher/contract.ncl
+next to this binary) when that path does not exist.
+|}
+
+let installed_contract = "/run/current-system/sw/share/vm-launcher/contract.ncl"
+
+let replace_all ~sub ~by s =
+  let n = String.length sub in
+  let b = Buffer.create (String.length s) in
+  let rec go i =
+    if i > String.length s - n then Buffer.add_string b (String.sub s i (String.length s - i))
+    else if String.sub s i n = sub then (Buffer.add_string b by; go (i + n))
+    else (Buffer.add_char b s.[i]; go (i + 1))
+  in
+  go 0;
+  Buffer.contents b
+
+let local_contract () =
+  match Sys.getenv_opt "VM_LAUNCHER_CONTRACT" with
+  | Some p when p <> "" -> Some p
+  | _ ->
+      let prefix = Filename.dirname (Filename.dirname Sys.executable_name) in
+      let c = Filename.concat prefix "share/vm-launcher/contract.ncl" in
+      if Sys.file_exists c then Some c else None
+
+(* Export a policy whose contract import names the NixOS host path, on a
+   host that has no such path: a sibling copy (so relative imports still
+   resolve) imports the local contract instead. *)
+let export_policy path =
+  let text = Util.read_file path in
+  let n = String.length installed_contract in
+  let mentions =
+    let rec has i =
+      i <= String.length text - n
+      && (String.sub text i n = installed_contract || has (i + 1))
+    in
+    has 0
+  in
+  if Sys.file_exists installed_contract || not mentions then Resolver.nickel_export path
+  else
+    match local_contract () with
+    | None ->
+        Util.log_error
+          "%s imports %s, which is not on this host; set VM_LAUNCHER_CONTRACT \
+           to a copy of policy/contract.ncl"
+          path installed_contract;
+        exit 2
+    | Some c ->
+        let tmp =
+          Filename.concat (Filename.dirname path)
+            (Printf.sprintf ".%s.vm-launcher-%d.ncl"
+               (Filename.remove_extension (Filename.basename path)) (Unix.getpid ()))
+        in
+        Util.write_file tmp (replace_all ~sub:installed_contract ~by:c text);
+        Fun.protect
+          ~finally:(fun () -> try Sys.remove tmp with Sys_error _ -> ())
+          (fun () -> Resolver.nickel_export tmp)
+
+let is_file f = Sys.file_exists f && not (Sys.is_directory f)
+
+let stage_apptainer ~source (p : Policy.t) (o : Apptainer.opts) =
+  let s = o.state_dir ^ "/apptainer" in
+  let etc_dir = s ^ "/etc" in
+  Util.rm_rf etc_dir;
+  List.iter
+    (fun (d, perm) -> Util.mkdir_p ~perm d)
+    [ (s, 0o700); (etc_dir, 0o700); (s ^ "/home", 0o700); (s ^ "/run", 0o700);
+      (s ^ "/empty", 0o500) ];
+  Stage.all ~etc_dir ~source p;
+  Mirage_crypto_rng_unix.use_default ();
+  if Apptainer.fenced p then begin
+    Stage.proxy_ca ~etc_dir (Proxy_ca.generate_ca ());
+    Stage.proxy_auth_config ~etc_dir p.proxy_auth
+  end;
+  Stage.session_id ~etc_dir (Session_manifest.generate_id ());
+  Util.write_file ~perm:0o644 (etc_dir ^ "/profile.sh") (Apptainer.profile p);
+  Util.write_file ~perm:0o644 (etc_dir ^ "/gitconfig") (Apptainer.gitconfig p);
+  Util.write_file ~perm:0o755 (etc_dir ^ "/init.sh") (Apptainer.init_script p);
+  (* Home-state files (e.g. an agent's login state next to its config
+     dir): seeded once from the host's $HOME, as the microVM launcher
+     does; after that the cage's own copy persists in home/. *)
+  (if p.auth = Policy.Bind then
+     match Sys.getenv_opt "HOME" with
+     | None -> ()
+     | Some host_home ->
+         List.iter
+           (fun (a : Policy.agent) ->
+             List.iter
+               (fun f ->
+                 let src = Filename.concat host_home f
+                 and dst = Filename.concat (s ^ "/home") f in
+                 if Sys.file_exists src && not (Sys.file_exists dst) then
+                   Util.copy_file ~perm:0o600 src dst)
+               a.home_state_files)
+           (Policy.agents p));
+  Util.write_file ~perm:0o700 (s ^ "/job.sh") (Apptainer.job_script ~is_file p o);
+  s ^ "/job.sh"
+
+let do_apptainer args =
+  let policy = ref None and image = ref (Sys.getenv_opt "VM_LAUNCHER_IMAGE")
+  and project = ref None and time = ref None and partition = ref None
+  and account = ref None and gpu = ref None and extra = ref []
+  and mode = ref `Print and egress = ref None in
+  let bad fmt =
+    Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
+  in
+  let rec parse = function
+    | [] -> ()
+    | ("-h" | "--help") :: _ -> print_string apptainer_usage; exit 0
+    | "--policy" :: v :: r -> policy := Some v; parse r
+    | "--image" :: v :: r -> image := Some v; parse r
+    | "--project" :: v :: r -> project := Some v; parse r
+    | "--time" :: v :: r -> time := Some v; parse r
+    | "--partition" :: v :: r -> partition := Some v; parse r
+    | "--account" :: v :: r -> account := Some v; parse r
+    | "--gpu" :: v :: r -> gpu := Some v; parse r
+    | "--egress" :: v :: r ->
+        (egress :=
+           match v with
+           | "fenced" | "allowlist" -> Some Policy.Allowlist
+           | "unfenced" | "noblock" -> Some Policy.Unrestricted
+           | "airgap" | "block" -> Some Policy.Airgap
+           | _ -> bad "apptainer: --egress expects fenced, unfenced or airgap");
+        parse r
+    | "--bind" :: v :: r ->
+        (match Apptainer.parse_bind v with
+         | Ok b -> extra := !extra @ [ b ]
+         | Error e -> bad "%s" e);
+        parse r
+    | "--print" :: r -> mode := `Print; parse r
+    | "--submit" :: r -> mode := `Submit; parse r
+    | "--attach-to" :: v :: r -> mode := `Attach v; parse r
+    | "shell" :: r -> mode := `Shell; parse r
+    | a :: _ -> bad "apptainer: unknown argument %S" a
+  in
+  parse args;
+  let path =
+    match !policy with
+    | Some p -> p
+    | None -> (
+        let root = try Resolver.find_project_root () with _ -> Sys.getcwd () in
+        match Resolver.resolve_source ~project:root ~override:None with
+        | Resolver.Override p -> p
+        | Resolver.Default -> bad "apptainer: no policy found; pass --policy")
+  in
+  let p =
+    match Policy.of_json (export_policy path) with
+    | Ok p -> p
+    | Error m -> Util.log_error "parse %s: %s" path m; exit 2
+  in
+  let project =
+    match !project with
+    | Some d -> d
+    | None -> if Sys.file_exists p.project then p.project else Sys.getcwd ()
+  in
+  let p =
+    match !egress with
+    | None -> p
+    | Some m ->
+        if m = Policy.Unrestricted then
+          Util.log_warn "WARNING \xe2\x80\x94 --egress unfenced: the cage uses the host's network, no allowlist";
+        { p with egress = { p.egress with mode = m } }
+  in
+  let p = fully_resolve { p with project } in
+  let state_dir = Option.get p.state_dir in
+  let instance =
+    "vml-" ^ (match p.guest.hostname with Some h -> h | None -> "session")
+  in
+  let image_or_die () =
+    match !image with
+    | Some i -> i
+    | None -> bad "apptainer: --image (or $VM_LAUNCHER_IMAGE) is required"
+  in
+  let opts () : Apptainer.opts =
+    { image = image_or_die (); state_dir; instance; project; time = !time;
+      partition = !partition; account = !account; gpu = !gpu;
+      extra_binds = !extra }
+  in
+  let s = state_dir ^ "/apptainer" in
+  match !mode with
+  | `Print -> print_string (Apptainer.job_script ~is_file p (opts ()))
+  | `Submit ->
+      let job = stage_apptainer ~source:(Resolver.Override path) p (opts ()) in
+      (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
+       | Unix.WEXITED 0, out ->
+           let id = String.trim out in
+           Util.log_info "submitted job %s (%s); when it runs:" id job;
+           Util.log_info "  vm-launcher apptainer --policy %s --project %s shell" path project
+       | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
+  | `Attach jobid ->
+      let job = stage_apptainer ~source:(Resolver.Override path) p (opts ()) in
+      let log = s ^ "/attach.log" in
+      (* Detached step: it holds the instance for as long as the
+         allocation lives, independent of this terminal. *)
+      let cmd =
+        Printf.sprintf
+          "setsid nohup srun --overlap --jobid %s --nodes=1 --ntasks=1 bash %s > %s 2>&1 < /dev/null &"
+          (Filename.quote jobid) (Filename.quote job) (Filename.quote log)
+      in
+      if Sys.command cmd <> 0 then (Util.log_error "srun failed; see %s" log; exit 1);
+      Util.log_info "started in job %s (log %s); then:" jobid log;
+      Util.log_info "  vm-launcher apptainer --policy %s --project %s shell" path project
+  | `Shell ->
+      let id =
+        match Util.read_file_opt (s ^ "/job.id") with
+        | Some id -> String.trim id
+        | None -> bad "apptainer: no session under %s (start one with --submit or --attach-to)" s
+      in
+      let inner = Apptainer.shell_command ~instance in
+      let argv =
+        if id = "none" then inner
+        else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
+      in
+      Unix.execvp (List.hd argv) (Array.of_list argv)
+
 (* Subcommand dispatch. The first non-flag argv (if any) selects a
    subcommand; otherwise we fall through to the legacy flag-only
    launch path. Keep this minimal — Arg.parse handles the launch
@@ -574,6 +824,7 @@ let dispatch_subcommand () =
             (Ls.ids ~live_only:(List.mem "--live" (subcommand_args ()))
                ~xdg_state_home:(xdg_state_home ()) ~state_base ())
       | "clean" -> do_clean (subcommand_args ())
+      | "apptainer" -> do_apptainer (subcommand_args ()); exit 0
       | "help" | "h" -> print_help_and_exit ()
       | s ->
           Util.log_error
