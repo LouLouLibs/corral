@@ -44,6 +44,12 @@ val fenced : Policy.t -> bool
 val home : Policy.t -> string
 (** [/home/<guest.username>] — needs a resolved policy. *)
 
+val with_host_configs : home:string -> Policy.t -> Policy.t
+(** For [auth = bind]: each agent's [config_host] as [home/<config_dir>],
+    unless already set, without touching the disk ([--print]). The
+    staging path uses [Boot.prepare_host_paths], which also creates the
+    directories so their binds do not fail. *)
+
 val binds : ?is_file:(string -> bool) -> Policy.t -> opts -> bind list
 (** Every bind of the cage, in mount order (a read-only carve-out comes
     after the share it narrows). [work.hidden] entries are covered by an

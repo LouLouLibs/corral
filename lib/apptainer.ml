@@ -191,6 +191,16 @@ let gitconfig (p : Policy.t) =
 
 let words l = String.concat " " (List.map q l)
 
+let with_host_configs ~home (p : Policy.t) : Policy.t =
+  if p.auth <> Policy.Bind || home = "" then p
+  else
+    let set (a : Policy.agent) =
+      match a.config_host with
+      | Some _ -> a
+      | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
+    in
+    { p with agent = set p.agent; extra_agents = List.map set p.extra_agents }
+
 let agent_init (p : Policy.t) (a : Policy.agent) =
   let b = Buffer.create 1024 in
   let add = Buffer.add_string b in

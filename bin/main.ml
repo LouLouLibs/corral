@@ -769,9 +769,12 @@ let do_apptainer args =
   in
   let s = state_dir ^ "/apptainer" in
   match !mode with
-  | `Print -> print_string (Apptainer.job_script ~is_file p (opts ()))
+  | `Print ->
+      let home = Option.value ~default:"" (Sys.getenv_opt "HOME") in
+      print_string
+        (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
-      let job = stage_apptainer ~source:(Resolver.Override path) p (opts ()) in
+      let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
        | Unix.WEXITED 0, out ->
            let id = String.trim out in
@@ -779,7 +782,7 @@ let do_apptainer args =
            Util.log_info "  vm-launcher apptainer --policy %s --project %s shell" path project
        | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
   | `Attach jobid ->
-      let job = stage_apptainer ~source:(Resolver.Override path) p (opts ()) in
+      let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       let log = s ^ "/attach.log" in
       (* Detached step: it holds the instance for as long as the
          allocation lives, independent of this terminal. *)

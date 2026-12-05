@@ -169,6 +169,29 @@ let test_init () =
   check "instructions assembled" (contains "/etc/vm-launcher/instructions/claude/CLAUDE.md" i);
   check "sleeps last" (contains "exec sleep infinity" i)
 
+(* --print never runs Boot.prepare_host_paths, which is what fills in
+   config_host for the microVM: without this the agents' config dirs
+   were silently not bound. *)
+let test_host_configs () =
+  let p = policy () in
+  let p = { p with agent = { p.agent with config_host = None } } in
+  let has_config p =
+    List.exists
+      (fun (b : Apptainer.bind) -> b.dst = p.Policy.agent.config_guest && b.ro)
+      (Apptainer.binds p (opts ()))
+  in
+  check "unresolved: no config bind" (not (has_config p));
+  let r = Apptainer.with_host_configs ~home:"/home/alice" p in
+  check "resolved from home"
+    (r.agent.config_host = Some ("/home/alice/" ^ p.agent.config_dir));
+  check "config bound ro" (has_config r);
+  let set = { p with agent = { p.agent with config_host = Some "/elsewhere" } } in
+  check "explicit kept"
+    ((Apptainer.with_host_configs ~home:"/home/alice" set).agent.config_host
+     = Some "/elsewhere");
+  check "no home: unchanged"
+    ((Apptainer.with_host_configs ~home:"" p).agent.config_host = None)
+
 let cases =
   [ "binds-order", test_binds_order;
     "binds-hidden-and-extra", test_binds_hidden_and_extra;
@@ -178,7 +201,8 @@ let cases =
     "job-airgap", test_job_airgap;
     "profile", test_profile;
     "gitconfig", test_gitconfig;
-    "init", test_init ]
+    "init", test_init;
+    "host-configs", test_host_configs ]
 
 let () =
   let failed = ref 0 in
