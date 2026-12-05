@@ -62,9 +62,20 @@ pkgs.dockerTools.buildLayeredImage {
   ];
   # /work is the bind target for the project share; /tmp must exist and be
   # world-writable for tools that ignore $TMPDIR.
+  #
+  # fakeNss's /etc/passwd and /etc/group are symlinks into the store; Apptainer
+  # only appends the running user to a regular file ("passwd file doesn't
+  # exist in container"), and without that entry whoami, ssh and anything else
+  # that looks the user up fail. Make them real files.
   extraCommands = ''
     mkdir -p work tmp
     chmod 1777 tmp
+    for f in etc/passwd etc/group; do
+      if [ -L "$f" ]; then
+        cp --remove-destination "$(readlink -f "$f")" "$f"
+        chmod 644 "$f"
+      fi
+    done
   '';
   config = {
     Cmd = [ "/bin/bash" ];
