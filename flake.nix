@@ -38,6 +38,10 @@
         # dune rule to ask, so hand it the rev the flake was locked at.
         VM_LAUNCHER_REV = self.shortRev or self.dirtyShortRev or "unknown";
         duneVersion = "3";
+        # buildDunePackage defaults to out/dev/man/doc outputs (nixpkgs
+        # 2026-12); the installPhase below writes only the executables
+        # into $out, and Nix fails on outputs that were never created.
+        outputs = [ "out" ];
 
         # makeWrapper: the installed launcher defaults VM_LAUNCHER_FLAKE to
         # this flake's own store path, which carries the vendored guest
