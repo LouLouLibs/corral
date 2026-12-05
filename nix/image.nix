@@ -1,0 +1,74 @@
+# OCI image of a guest's tool set, for hosts that run containers (Apptainer
+# under Slurm) instead of microVMs (#18).
+#
+# `mkImage { tools; rPackages ? []; extraModules ? []; }` resolves each tool
+# name the way the guest does, `pkgs.${name}`, through the same NixOS module
+# evaluation as `mkGuest`. So a site's `nixpkgs.overlays` in `extraModules`
+# apply unchanged, and a name means the same package in the image as in the
+# microVM. Only the guest's `pkgs` is used; nothing of its system closure is
+# built.
+#
+# The image is built where Nix is (the site's CI) and pushed to a registry;
+# the cluster only runs `apptainer pull docker://...`.
+{ lib, mkGuest, vmLauncherPkg }:
+{ name ? "vm-launcher-tools"
+, tag ? "latest"
+, tools
+, rPackages ? [ ]
+, extraModules ? [ ]
+}:
+let
+  pkgs = (mkGuest { inherit extraModules; }).pkgs;
+
+  toolPkgs = map (n: pkgs.${n}) (lib.unique tools);
+
+  # Same wrapper as the guest's policy.r.packages: bare R has no library path.
+  rWithPkgs = pkgs.rWrapper.override {
+    packages = map (n: pkgs.rPackages.${n}) rPackages;
+  };
+
+  # Always present, whatever the policy lists: a shell, coreutils, the CA
+  # bundle, and vm-egress-proxy (the apptainer backend runs it on the host
+  # side of the cage from this same image, so its version matches).
+  base = with pkgs; [ bashInteractive coreutils cacert vmLauncherPkg ];
+
+  # One merged /bin and /share. Collisions between tools (two packages
+  # shipping the same helper) are not an error here, as on the guest PATH.
+  root = pkgs.buildEnv {
+    name = "${name}-root";
+    paths = base ++ toolPkgs ++ lib.optional (rPackages != [ ]) rWithPkgs;
+    pathsToLink = [ "/bin" "/share" ];
+    ignoreCollisions = true;
+  };
+
+  caBundle = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+in
+pkgs.dockerTools.buildLayeredImage {
+  inherit name tag;
+  contents = [
+    root
+    pkgs.dockerTools.usrBinEnv       # /usr/bin/env, for `#!/usr/bin/env` scripts
+    pkgs.dockerTools.caCertificates  # /etc/ssl/certs
+    pkgs.dockerTools.fakeNss         # /etc/passwd, /etc/group (Apptainer overlays its own)
+  ];
+  # /work is the bind target for the project share; /tmp must exist and be
+  # world-writable for tools that ignore $TMPDIR.
+  extraCommands = ''
+    mkdir -p work tmp
+    chmod 1777 tmp
+  '';
+  config = {
+    Cmd = [ "/bin/bash" ];
+    WorkingDir = "/work";
+    Env = [
+      "PATH=/bin:/usr/bin"
+      "SSL_CERT_FILE=${caBundle}"
+      "NIX_SSL_CERT_FILE=${caBundle}"
+      "CURL_CA_BUNDLE=${caBundle}"
+      "REQUESTS_CA_BUNDLE=${caBundle}"
+    ];
+  };
+  # Large tool sets (TeX, Julia) share most store paths between rebuilds;
+  # many layers keep a re-pull to the paths that changed.
+  maxLayers = 100;
+}
