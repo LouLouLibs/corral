@@ -563,8 +563,8 @@ let interactive_default () =
 let apptainer_usage =
   {|usage:
   vm-launcher apptainer --policy PATH --image REF [OPTIONS] [--print]
-  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --submit
-  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --attach-to JOBID
+  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --submit [--detach]
+  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --attach-to JOBID [--detach]
   vm-launcher apptainer --policy PATH [--project DIR] shell
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
@@ -573,7 +573,12 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --attach-to JOBID  stage the session and run it inside an existing
                      allocation (srun --overlap); that job's CPUs and
                      memory apply, not policy.resources
-  shell              open a login shell in the running instance
+  shell              open a login shell in the running instance (from
+                     any node: it goes through srun --overlap)
+
+--submit and --attach-to wait for the session to be ready, then open its
+shell; leaving that shell leaves the session running. With --detach (or
+when stdin is not a terminal) they return at once instead.
 
 Options:
   --image REF        SIF path or docker://... built by mkImage
@@ -691,7 +696,7 @@ let do_apptainer args =
   let policy = ref None and image = ref (Sys.getenv_opt "VM_LAUNCHER_IMAGE")
   and project = ref None and time = ref None and partition = ref None
   and account = ref None and gpu = ref None and extra = ref []
-  and mode = ref `Print and egress = ref None in
+  and mode = ref `Print and egress = ref None and detach = ref false in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -720,6 +725,7 @@ let do_apptainer args =
         parse r
     | "--print" :: r -> mode := `Print; parse r
     | "--submit" :: r -> mode := `Submit; parse r
+    | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
     | "shell" :: r -> mode := `Shell; parse r
     | a :: _ -> bad "apptainer: unknown argument %S" a
@@ -768,6 +774,74 @@ let do_apptainer args =
       extra_binds = !extra }
   in
   let s = state_dir ^ "/apptainer" in
+  (* How to reconnect, as the user would type it: a wrapper script sets
+     VM_LAUNCHER_SHELL_HINT; otherwise this binary's own path, which works
+     whether or not it is on PATH. *)
+  let shell_hint =
+    match Sys.getenv_opt "VM_LAUNCHER_SHELL_HINT" with
+    | Some h when h <> "" -> h
+    | _ ->
+        String.concat " "
+          (List.map Filename.quote
+             [ Sys.executable_name; "apptainer"; "--policy"; path; "--project"; project; "shell" ])
+  in
+  let open_shell () =
+    let id =
+      match Util.read_file_opt (s ^ "/job.id") with
+      | Some id -> String.trim id
+      | None -> bad "apptainer: no session under %s (start one with --submit or --attach-to)" s
+    in
+    let inner = Apptainer.shell_command ~instance in
+    let argv =
+      if id = "none" then inner
+      else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
+    in
+    Unix.execvp (List.hd argv) (Array.of_list argv)
+  in
+  let ready_file = s ^ "/run/ready" in
+  (* A marker from an earlier session would read as this one being ready. *)
+  let clear_ready () = try Sys.remove ready_file with Sys_error _ -> () in
+  (* Wait for init.sh's ready marker while the job lives; report each
+     change of the job's state (PENDING with its reason, RUNNING). *)
+  let wait_ready jobid =
+    let squeue () =
+      match
+        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true
+          ~prog:"squeue" ~args:[| "squeue"; "-h"; "-j"; jobid; "-o"; "%T %R" |] ()
+      with
+      | Unix.WEXITED 0, out -> Some (String.trim out)
+      | _ -> None
+    in
+    let last = ref "" in
+    let rec loop () =
+      match Util.read_file_opt ready_file with
+      | Some r when String.trim r = "ok" -> ()
+      | Some _ ->
+          Util.log_error "session startup failed; see the startup log in the cage's ~/.vm-launcher/";
+          exit 1
+      | None -> (
+          match squeue () with
+          | Some "" ->
+              Util.log_error "job %s ended before the session was ready; see %s/job-%s.log" jobid s jobid;
+              exit 1
+          | Some st ->
+              if st <> !last then (Util.log_info "job %s: %s" jobid st; last := st);
+              Unix.sleepf 3.;
+              loop ()
+          | None -> Unix.sleepf 3.; loop ())
+    in
+    loop ()
+  in
+  let interactive = (not !detach) && Unix.isatty Unix.stdin in
+  let then_shell jobid =
+    if interactive then begin
+      Util.log_info "waiting for the session (Ctrl-C stops waiting; the job keeps going)";
+      wait_ready jobid;
+      Util.log_info "session ready; leaving this shell leaves it running. Later: %s" shell_hint;
+      open_shell ()
+    end
+    else Util.log_info "  %s" shell_hint
+  in
   match !mode with
   | `Print ->
       let home = Option.value ~default:"" (Sys.getenv_opt "HOME") in
@@ -775,11 +849,14 @@ let do_apptainer args =
         (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
       let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      clear_ready ();
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
        | Unix.WEXITED 0, out ->
-           let id = String.trim out in
-           Util.log_info "submitted job %s (%s); when it runs:" id job;
-           Util.log_info "  vm-launcher apptainer --policy %s --project %s shell" path project
+           (* --parsable prints "id" or "id;cluster". *)
+           let id = List.hd (String.split_on_char ';' (String.trim out)) in
+           Util.log_info "submitted job %s (%s)%s" id job
+             (if interactive then "" else "; when it runs:");
+           then_shell id
        | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
   | `Attach jobid ->
       let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
@@ -791,21 +868,12 @@ let do_apptainer args =
           "setsid nohup srun --overlap --jobid %s --nodes=1 --ntasks=1 bash %s > %s 2>&1 < /dev/null &"
           (Filename.quote jobid) (Filename.quote job) (Filename.quote log)
       in
+      clear_ready ();
       if Sys.command cmd <> 0 then (Util.log_error "srun failed; see %s" log; exit 1);
-      Util.log_info "started in job %s (log %s); then:" jobid log;
-      Util.log_info "  vm-launcher apptainer --policy %s --project %s shell" path project
-  | `Shell ->
-      let id =
-        match Util.read_file_opt (s ^ "/job.id") with
-        | Some id -> String.trim id
-        | None -> bad "apptainer: no session under %s (start one with --submit or --attach-to)" s
-      in
-      let inner = Apptainer.shell_command ~instance in
-      let argv =
-        if id = "none" then inner
-        else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
-      in
-      Unix.execvp (List.hd argv) (Array.of_list argv)
+      Util.log_info "started in job %s (log %s)%s" jobid log
+        (if interactive then "" else "; then:");
+      then_shell jobid
+  | `Shell -> open_shell ()
 
 (* Subcommand dispatch. The first non-flag argv (if any) selects a
    subcommand; otherwise we fall through to the legacy flag-only
