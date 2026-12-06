@@ -41,6 +41,12 @@ jobs:
           for e in passwd group; do
             grep -qE "^-.* (\./)?etc/$e\$" listing.txt || { echo "/etc/$e is not a regular file"; exit 1; }
           done
+          # nix-ld at the standard loader path, so generic-Linux binaries start.
+          grep -qE " (\./)?lib64/ld-linux-x86-64\.so\.2 -> .*/libexec/nix-ld\$" listing.txt \
+            || { echo "/lib64/ld-linux-x86-64.so.2 is not nix-ld"; exit 1; }
+          for b in diff tar curl; do
+            grep -qE "^(\./)?bin/$b\$" files.txt || { echo "missing /bin/$b"; exit 1; }
+          done
 
   secrets:
     runs-on: ubuntu-latest
