@@ -106,11 +106,16 @@ let test_job_fenced () =
   check "cage has no network" (contains "'--net' '--network' 'none'" j);
   check "host proxy on a unix socket"
     (contains "vm-egress-proxy '--listen' 'unix:/run/vm-launcher/egress.sock'" j);
+  check "proxy gets the host's DNS"
+    (contains "--bind /etc/resolv.conf:/etc/resolv.conf:ro" j
+     && index_of "/etc/resolv.conf" j < index_of "apptainer instance run" j);
   check "proxy before the cage"
     (index_of "vm-egress-proxy" j < index_of "apptainer instance run" j);
   check "hostname" (contains "'--hostname' 'myhost'" j);
   check "home" (contains "'/state/myproject/apptainer/home:/home/alice-vm'" j);
-  check "no GPU" (not (contains "--nv" j))
+  check "no GPU" (not (contains "--nv" j));
+  (* `apptainer instance run` has no --pwd flag and exits with its usage. *)
+  check "no --pwd for instance run" (not (contains "--pwd" j))
 
 let test_job_unfenced_gpu () =
   let p = policy ~mode:Policy.Unrestricted () in

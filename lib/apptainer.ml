@@ -369,7 +369,11 @@ let job_script ?is_file (p : Policy.t) o =
         "--proxy-auth-config"; etc ^ "/proxy-auth.conf" ]
       @ if has_proxy_secrets p then [ "--secret-dir"; etc ^ "/proxy-secrets" ] else []
     in
+    (* --no-mount bind-paths also drops the site's resolv.conf and hosts
+       (they come in as configured bind paths), which leaves the proxy
+       unable to resolve anything: bind the host's own. *)
     line "apptainer exec %s \\" (words common_flags);
+    line "    --bind /etc/resolv.conf:/etc/resolv.conf:ro --bind /etc/hosts:/etc/hosts:ro \\";
     line "    --bind \"$S/etc:%s:ro\" --bind \"$S/run:%s\" \\" etc run_dir;
     line "    \"$IMAGE\" vm-egress-proxy %s \\" (words proxy_args);
     line "    > \"$S/proxy.log\" 2>&1 &";
@@ -386,8 +390,8 @@ let job_script ?is_file (p : Policy.t) o =
     common_flags @ net
     @ (if o.gpu <> None then [ "--nv" ] else [])
     @ [ "--hostname"; guest_hostname p;
-        "--home"; s ^ "/home:" ^ home p;
-        "--pwd"; "/work" ]
+        "--home"; s ^ "/home:" ^ home p ]
+    (* No --pwd: `instance run` rejects it; init.sh does `cd /work`. *)
   in
   line "apptainer instance run %s \\" (words flags);
   List.iter (fun bd -> line "    %s \\" (bind_flag bd)) (binds ?is_file p o);
