@@ -207,6 +207,41 @@ let test_host_configs () =
   check "no home: unchanged"
     ((Apptainer.with_host_configs ~home:"" p).agent.config_host = None)
 
+(* The policy's apptainer section: parsed, defaults filled, round-trips
+   through to_json, absent from a policy that has none. *)
+let test_policy_section () =
+  let base = Yojson.Safe.from_string (read_file "fixtures/vm-testing.json") in
+  let with_section sec =
+    match base with
+    | `Assoc kvs -> `Assoc (("apptainer", Yojson.Safe.from_string sec) :: List.remove_assoc "apptainer" kvs)
+    | _ -> failwith "fixture is not an object"
+  in
+  let p = match Policy.of_json base with Ok p -> p | Error e -> failwith e in
+  check "none: default" (p.apptainer = Policy.no_apptainer);
+  check "none: not serialized"
+    (match Policy.to_json p with `Assoc kvs -> not (List.mem_assoc "apptainer" kvs) | _ -> false);
+  let j =
+    with_section
+      {|{ "image": "/i.sif", "slurm": { "account": "a", "partition": "", "time": "1:00:00", "gpu": "" },
+          "binds": [ { "source": "/c", "target": "", "readOnly": true, "optional": false },
+                     { "source": "/s", "target": "/opt/s", "readOnly": false, "optional": true } ],
+          "env": { "SITE": "x" } }|}
+  in
+  let p = match Policy.of_json j with Ok p -> p | Error e -> failwith e in
+  let a = p.apptainer in
+  check "image" (a.image = Some "/i.sif");
+  check "slurm" (a.account = Some "a" && a.partition = None && a.time = Some "1:00:00" && a.gpu = None);
+  check "target defaults to source"
+    (match a.binds with
+     | [ b1; b2 ] -> b1.dst = "/c" && b1.ro && (not b1.optional) && b2.dst = "/opt/s" && b2.optional
+     | _ -> false);
+  check "env" (a.site_env = [ ("SITE", "x") ]);
+  check "round-trip"
+    (match Policy.of_json (Policy.to_json p) with Ok p' -> p'.apptainer = a | Error _ -> false);
+  let rejects sec = match Policy.of_json (with_section sec) with Ok _ -> false | Error _ -> true in
+  check "relative source rejected" (rejects {|{ "binds": [ { "source": "rel" } ] }|});
+  check "bad env name rejected" (rejects {|{ "env": { "not-a-name": "x" } }|})
+
 let cases =
   [ "binds-order", test_binds_order;
     "binds-hidden-and-extra", test_binds_hidden_and_extra;
@@ -217,7 +252,8 @@ let cases =
     "profile", test_profile;
     "gitconfig", test_gitconfig;
     "init", test_init;
-    "host-configs", test_host_configs ]
+    "host-configs", test_host_configs;
+    "policy-section", test_policy_section ]
 
 let () =
   let failed = ref 0 in

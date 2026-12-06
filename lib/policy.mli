@@ -103,6 +103,32 @@ type julia = { env : string }
 
 type r = { packages : string list }
 
+(** One [apptainer.binds] entry. [dst] is [src] when the policy left
+    [target] empty; an [optional] bind whose source does not exist on
+    the host is skipped instead of failing the start. *)
+type apptainer_bind = {
+  src : string;
+  dst : string;
+  ro : bool;
+  optional : bool;
+}
+
+(** Site settings for the Apptainer backend ([vm-launcher apptainer]);
+    the microVM launcher ignores them. Command-line flags override each
+    of them; [site_env] is exported after the policy's [env], and
+    [--env] after that. *)
+type apptainer = {
+  image : string option;  (** SIF path or [docker://...] *)
+  account : string option;  (** [sbatch --account] *)
+  partition : string option;
+  time : string option;
+  gpu : string option;  (** [sbatch --gres] *)
+  binds : apptainer_bind list;
+  site_env : (string * string) list;
+}
+
+val no_apptainer : apptainer
+
 (** Per-guest identity. Both fields are [None] when the policy left
     them empty in the contract; [Resolver.resolve_guest] fills them
     with derived defaults at launch:
@@ -276,6 +302,7 @@ type t = {
   login_message : string option;
   startup : startup;
   guest : guest;
+  apptainer : apptainer;
 }
 
 (** Every agent in the session, default first. Order is load-bearing: the

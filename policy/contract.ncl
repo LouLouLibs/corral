@@ -302,6 +302,38 @@
     # (i.e. ~/.local/state/microvm/<basename>/ by default).
     stateDir | String | default = "",
 
+    # Site settings for `vm-launcher apptainer` (the same cage as an
+    # Apptainer instance under Slurm); the microVM launcher ignores them.
+    # Keep them out of the shared policy: a host file merges them in,
+    #   (import "microvm.ncl") & { project | force = "...", apptainer = { ... } }
+    # Each can be overridden on the command line (--image, --account, ...).
+    apptainer | {
+      # SIF path or docker://... built by mkImage. "" = --image or
+      # $VM_LAUNCHER_IMAGE.
+      image | String | default = "",
+      # sbatch settings; "" = the cluster's default.
+      slurm | {
+        account | String | default = "",
+        partition | String | default = "",
+        time | String | default = "",
+        gpu | String | default = "",   # --gres, e.g. "gpu:1"; also adds --nv
+      } | default = {},
+      # Host paths bound into the cage, after the project and before
+      # --bind. Absolute paths; target "" = same path as source. An
+      # optional bind whose source is missing on the host is skipped
+      # (e.g. a cache that a separate job builds).
+      binds | Array {
+        source | String,
+        target | String | default = "",
+        readOnly | Bool | default = false,
+        optional | Bool | default = false,
+      } | default = [],
+      # Exported in the cage's login profile after `env` (so it wins),
+      # before --env. For values only this host needs, e.g. a Julia depot
+      # it provides after /work/.julia.
+      env | { _ : String } | default = {},
+    } | default = {},
+
     # Julia config. Sets JULIA_PROJECT inside the guest so every julia
     # invocation (Snakefile rules, REPL, scripts) auto-activates the
     # project's centralized env. Sysimage convention: <env>/julia_sysimage.so.

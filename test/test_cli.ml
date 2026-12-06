@@ -479,6 +479,74 @@ let test_cli_version_exits_zero () =
      = Printf.sprintf "vm-launcher %s (%s)"
          Vm_launcher_lib.Build_info.version Vm_launcher_lib.Build_info.rev)
 
+(* A host file merged into the shared policy carries the apptainer
+   section: image, sbatch settings and binds come from it (an optional
+   bind whose source is missing is skipped), and a flag overrides it. *)
+let test_cli_apptainer_policy_section () =
+  with_temp_base @@ fun base ->
+  let state_base = base ^ "/state" and home = base ^ "/home" and xdg = base ^ "/xdg" in
+  let cache = base ^ "/cache" in
+  List.iter (fun d -> Unix.mkdir d 0o755) [ state_base; home; xdg; cache ];
+  write_policy ~path:(base ^ "/microvm.ncl") ~project:base ~tools_ncl:"[\"coreutils\"]" ();
+  let host = base ^ "/apptainer.ncl" in
+  let oc = open_out host in
+  Printf.fprintf oc
+    "(import \"microvm.ncl\") & {\n\
+    \  apptainer = {\n\
+    \    image = \"/images/tools.sif\",\n\
+    \    slurm = { account = \"acct-from-policy\", partition = \"part-from-policy\", time = \"01:00:00\" },\n\
+    \    binds = [\n\
+    \      { source = \"%s\", readOnly = true },\n\
+    \      { source = \"%s/not-here\", target = \"/opt/x\", optional = true },\n\
+    \    ],\n\
+    \    env = { SITE_VAR = \"1\" },\n\
+    \  },\n\
+    }\n"
+    cache base;
+  close_out oc;
+  let rc, so, se =
+    spawn_main
+      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
+                       "VM_LAUNCHER_IMAGE", "/images/from-env.sif" ]
+      [ "apptainer"; "--policy"; host; "--partition"; "part-from-flag"; "--print" ]
+  in
+  if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
+  assert_b "image from the policy, over $VM_LAUNCHER_IMAGE" (contains "IMAGE='/images/tools.sif'" so);
+  assert_b "account from the policy" (contains "#SBATCH --account=acct-from-policy" so);
+  assert_b "flag overrides the policy's partition" (contains "#SBATCH --partition=part-from-flag" so);
+  assert_b "time from the policy" (contains "#SBATCH --time=01:00:00" so);
+  assert_b "the cache is bound read-only" (contains ("--bind '" ^ cache ^ ":" ^ cache ^ ":ro'") so);
+  assert_b "a missing optional bind is skipped" (not (contains "/opt/x" so));
+  assert_b "and said so" (contains "not-here" se)
+
+(* A shared policy that imports the contract from the NixOS host path,
+   reached through a host file that imports it: on a host without that
+   path both are exported against $VM_LAUNCHER_CONTRACT. *)
+let test_cli_apptainer_contract_through_import () =
+  let installed = "/run/current-system/sw/share/vm-launcher/contract.ncl" in
+  if Sys.file_exists installed then () else
+  with_temp_base @@ fun base ->
+  let state_base = base ^ "/state" and home = base ^ "/home" and xdg = base ^ "/xdg" in
+  List.iter (fun d -> Unix.mkdir d 0o755) [ state_base; home; xdg ];
+  let write f text = let oc = open_out f in output_string oc text; close_out oc in
+  write (base ^ "/microvm.ncl")
+    (Printf.sprintf
+       "let c = import \"%s\" in\n{ project = \"%s\", tools = [\"coreutils\"] } | c.Policy\n"
+       installed base);
+  write (base ^ "/apptainer.ncl")
+    "(import \"microvm.ncl\") & { apptainer.image = \"/images/tools.sif\" }\n";
+  let contract = Filename.concat (Sys.getcwd ()) "../policy/contract.ncl" in
+  let rc, so, se =
+    spawn_main
+      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
+                       "VM_LAUNCHER_CONTRACT", contract ]
+      [ "apptainer"; "--policy"; base ^ "/apptainer.ncl"; "--print" ]
+  in
+  if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
+  assert_b "exported through the contract" (contains "IMAGE='/images/tools.sif'" so);
+  assert_b "no rewritten copies left behind"
+    (Array.for_all (fun f -> not (contains "vm-launcher-" f)) (Sys.readdir base))
+
 let cases =
   [
     "cli-help-exits-zero", test_cli_help_exits_zero;
@@ -498,6 +566,8 @@ let cases =
     "cli-show-console-explicit-ttys0", test_cli_show_console_explicit_ttys0;
     "cli-egress-noblock-show", test_cli_egress_noblock_show;
     "cli-egress-bad-value-exits-two", test_cli_egress_bad_value_exits_two;
+    "cli-apptainer-policy-section", test_cli_apptainer_policy_section;
+    "cli-apptainer-contract-through-import", test_cli_apptainer_contract_through_import;
   ]
 
 let () =

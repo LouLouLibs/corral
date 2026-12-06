@@ -562,9 +562,9 @@ let interactive_default () =
 
 let apptainer_usage =
   {|usage:
-  vm-launcher apptainer --policy PATH --image REF [OPTIONS] [--print]
-  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --submit [--detach]
-  vm-launcher apptainer --policy PATH --image REF [OPTIONS] --attach-to JOBID [--detach]
+  vm-launcher apptainer --policy PATH [OPTIONS] [--print]
+  vm-launcher apptainer --policy PATH [OPTIONS] --submit [--detach]
+  vm-launcher apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
   vm-launcher apptainer --policy PATH [--project DIR] shell
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
@@ -580,9 +580,24 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
 shell; leaving that shell leaves the session running. With --detach (or
 when stdin is not a terminal) they return at once instead.
 
-Options:
+The policy's `apptainer` section carries what only this host needs:
+image, slurm account/partition/time/gpu, extra binds (optional ones are
+skipped when missing) and env. Keep the shared policy as it is and put
+them in a host file that merges into it:
+
+  (import "microvm.ncl") & {
+    project | force = "/path/to/project/here",
+    apptainer = {
+      image = "/path/to/tools.sif",
+      slurm = { account = "acct", partition = "small", time = "08:00:00" },
+      binds = [ { source = "/scratch/cache", readOnly = true, optional = true } ],
+      env = { NAME = "value" },
+    },
+  }
+
+Options (each overrides the policy's apptainer section):
   --image REF        SIF path or docker://... built by mkImage
-                     (default: $VM_LAUNCHER_IMAGE)
+                     (else apptainer.image, else $VM_LAUNCHER_IMAGE)
   --project DIR      host dir bound at /work (default: the policy's project
                      if it exists here, else the current directory)
   --time T  --partition P  --account A
@@ -590,15 +605,14 @@ Options:
   --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
   --egress MODE      fenced (default), unfenced or airgap, as for a VM
   --bind SRC[:DST[:ro]]
-                     extra bind, repeatable (e.g. the target of a symlink
-                     inside the project)
+                     extra bind, repeatable, after the policy's
   --env NAME=VALUE   exported in the cage's login profile after the
-                     policy's env, repeatable (site values the policy,
-                     shared with the microVM, does not carry)
+                     policy's env and apptainer.env, repeatable
 
-A policy that imports the contract from the NixOS host path is exported
-against $VM_LAUNCHER_CONTRACT (or <prefix>/share/vm-launcher/contract.ncl
-next to this binary) when that path does not exist.
+A policy that imports the contract from the NixOS host path (directly
+or through an imported .ncl) is exported against $VM_LAUNCHER_CONTRACT
+(or <prefix>/share/vm-launcher/contract.ncl next to this binary) when
+that path does not exist.
 |}
 
 let installed_contract = "/run/current-system/sw/share/vm-launcher/contract.ncl"
@@ -622,38 +636,82 @@ let local_contract () =
       let c = Filename.concat prefix "share/vm-launcher/contract.ncl" in
       if Sys.file_exists c then Some c else None
 
-(* Export a policy whose contract import names the NixOS host path, on a
-   host that has no such path: a sibling copy (so relative imports still
-   resolve) imports the local contract instead. *)
-let export_policy path =
-  let text = Util.read_file path in
-  let n = String.length installed_contract in
-  let mentions =
-    let rec has i =
-      i <= String.length text - n
-      && (String.sub text i n = installed_contract || has (i + 1))
-    in
-    has 0
+(* Every [import "X"] string in a Nickel source, in order. *)
+let ncl_imports text =
+  let key = "import \"" in
+  let k = String.length key and n = String.length text in
+  let rec go i acc =
+    if i > n - k then List.rev acc
+    else if String.sub text i k = key then
+      match String.index_from_opt text (i + k) '"' with
+      | Some j -> go (j + 1) (String.sub text (i + k) (j - i - k) :: acc)
+      | None -> List.rev acc
+    else go (i + 1) acc
   in
-  if Sys.file_exists installed_contract || not mentions then Resolver.nickel_export path
-  else
-    match local_contract () with
-    | None ->
-        Util.log_error
-          "%s imports %s, which is not on this host; set VM_LAUNCHER_CONTRACT \
-           to a copy of policy/contract.ncl"
-          path installed_contract;
-        exit 2
-    | Some c ->
-        let tmp =
-          Filename.concat (Filename.dirname path)
-            (Printf.sprintf ".%s.vm-launcher-%d.ncl"
-               (Filename.remove_extension (Filename.basename path)) (Unix.getpid ()))
+  go 0 []
+
+(* Export a policy whose contract import names the NixOS host path, on a
+   host that has no such path: a sibling copy imports the local contract
+   instead. The same goes for any .ncl it imports that does (a host file
+   built on the shared policy, `(import "microvm.ncl") & { ... }`): that
+   one gets a rewritten sibling copy too, and the importer names the copy
+   by its absolute path. Sibling copies keep the other relative imports
+   resolving. *)
+let export_policy path =
+  if Sys.file_exists installed_contract then Resolver.nickel_export path
+  else begin
+    let tmps = ref [] in
+    let cleanup () = List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) !tmps in
+    let contract =
+      lazy
+        (match local_contract () with
+         | Some c -> c
+         | None ->
+             cleanup ();
+             Util.log_error
+               "%s imports %s, which is not on this host; set VM_LAUNCHER_CONTRACT \
+                to a copy of policy/contract.ncl"
+               path installed_contract;
+             exit 2)
+    in
+    (* [Some copy] when [file] (or something it imports) needed the
+       rewrite; [None] to use it as it is. *)
+    let rec rewrite seen file =
+      if List.mem file seen || not (Sys.file_exists file) then None
+      else
+        let text = Util.read_file file in
+        let dir = Filename.dirname file in
+        let text' =
+          List.fold_left
+            (fun t imp ->
+              if imp = installed_contract then
+                replace_all ~sub:("import \"" ^ imp ^ "\"")
+                  ~by:("import \"" ^ Lazy.force contract ^ "\"") t
+              else if Filename.check_suffix imp ".ncl" then
+                let target = if Filename.is_relative imp then Filename.concat dir imp else imp in
+                match rewrite (file :: seen) target with
+                | Some copy -> replace_all ~sub:("import \"" ^ imp ^ "\"") ~by:("import \"" ^ copy ^ "\"") t
+                | None -> t
+              else t)
+            text (ncl_imports text)
         in
-        Util.write_file tmp (replace_all ~sub:installed_contract ~by:c text);
-        Fun.protect
-          ~finally:(fun () -> try Sys.remove tmp with Sys_error _ -> ())
-          (fun () -> Resolver.nickel_export tmp)
+        if text' = text then None
+        else begin
+          let dir = if Filename.is_relative dir then Filename.concat (Sys.getcwd ()) dir else dir in
+          let tmp =
+            Filename.concat dir
+              (Printf.sprintf ".%s.vm-launcher-%d.ncl"
+                 (Filename.remove_extension (Filename.basename file)) (Unix.getpid ()))
+          in
+          Util.write_file tmp text';
+          tmps := tmp :: !tmps;
+          Some tmp
+        end
+    in
+    match rewrite [] path with
+    | None -> Resolver.nickel_export path
+    | Some tmp -> Fun.protect ~finally:cleanup (fun () -> Resolver.nickel_export tmp)
+  end
 
 let is_file f = Sys.file_exists f && not (Sys.is_directory f)
 
@@ -696,7 +754,7 @@ let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts
   s ^ "/job.sh"
 
 let do_apptainer args =
-  let policy = ref None and image = ref (Sys.getenv_opt "VM_LAUNCHER_IMAGE")
+  let policy = ref None and image = ref None
   and project = ref None and time = ref None and partition = ref None
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
@@ -759,6 +817,7 @@ let do_apptainer args =
     | Ok p -> p
     | Error m -> Util.log_error "parse %s: %s" path m; exit 2
   in
+  let policy_project = p.project in
   let project =
     match !project with
     | Some d -> d
@@ -777,15 +836,31 @@ let do_apptainer args =
   let instance =
     "vml-" ^ (match p.guest.hostname with Some h -> h | None -> "session")
   in
+  (* The command line wins over the policy's apptainer section, which wins
+     over $VM_LAUNCHER_IMAGE. *)
+  let a = p.apptainer in
+  let ( |? ) x y = match x with Some _ -> x | None -> y in
   let image_or_die () =
-    match !image with
-    | Some i -> i
-    | None -> bad "apptainer: --image (or $VM_LAUNCHER_IMAGE) is required"
+    match !image |? a.image |? Sys.getenv_opt "VM_LAUNCHER_IMAGE" with
+    | Some i when i <> "" -> i
+    | _ -> bad "apptainer: no image: set apptainer.image in the policy, --image or $VM_LAUNCHER_IMAGE"
   in
+  let policy_binds =
+    List.filter_map
+      (fun (b : Policy.apptainer_bind) ->
+        if b.optional && not (Sys.file_exists b.src) then begin
+          Util.log_info "optional bind %s: not on this host, skipped" b.src;
+          None
+        end
+        else Some { Apptainer.src = b.src; dst = b.dst; ro = b.ro })
+      a.binds
+  in
+  let extra_env = a.site_env @ !extra_env in
   let opts () : Apptainer.opts =
-    { image = image_or_die (); state_dir; instance; project; time = !time;
-      partition = !partition; account = !account; gpu = !gpu;
-      extra_binds = !extra }
+    { image = image_or_die (); state_dir; instance; project;
+      time = !time |? a.time; partition = !partition |? a.partition;
+      account = !account |? a.account; gpu = !gpu |? a.gpu;
+      extra_binds = policy_binds @ !extra }
   in
   let s = state_dir ^ "/apptainer" in
   (* How to reconnect, as the user would type it: a wrapper script sets
@@ -795,9 +870,12 @@ let do_apptainer args =
     match Sys.getenv_opt "VM_LAUNCHER_SHELL_HINT" with
     | Some h when h <> "" -> h
     | _ ->
+        let abs f = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f in
         String.concat " "
           (List.map Filename.quote
-             [ Sys.executable_name; "apptainer"; "--policy"; path; "--project"; project; "shell" ])
+             ([ Sys.executable_name; "apptainer"; "--policy"; abs path ]
+              @ (if project = policy_project then [] else [ "--project"; project ])
+              @ [ "shell" ]))
   in
   let open_shell () =
     let id =
@@ -862,7 +940,7 @@ let do_apptainer args =
       print_string
         (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
-      let job = stage_apptainer ~extra_env:!extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       clear_ready ();
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
        | Unix.WEXITED 0, out ->
@@ -873,7 +951,7 @@ let do_apptainer args =
            then_shell id
        | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
   | `Attach jobid ->
-      let job = stage_apptainer ~extra_env:!extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       let log = s ^ "/attach.log" in
       (* Detached step: it holds the instance for as long as the
          allocation lives, independent of this terminal. *)

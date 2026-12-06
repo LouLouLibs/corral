@@ -153,6 +153,7 @@ let default_policy ~project =
       login_message = None;
       startup = { commands = []; tools = []; log_file = None };
       guest = { hostname = None; username = None };
+      apptainer = Policy.no_apptainer;
     }
 
 let load ?nickel ~project source =

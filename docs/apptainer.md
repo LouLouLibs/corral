@@ -85,8 +85,51 @@ vm-launcher apptainer --policy … shell                          # a login shel
 `$HOME` lives in `<stateDir>/apptainer/home`. It persists across sessions,
 so an agent's login and history survive a new job.
 
-Extra binds a site needs, for example the target of a symlink inside the
-project, go on the command line: `--bind /scratch/depot` or
+## Host settings: the `apptainer` section
+
+What only the cluster needs (the image, the sbatch account, partition and
+time, binds of host caches, a few env values) goes in the policy's
+`apptainer` section, which the microVM launcher ignores. Keep the shared
+policy as it is and merge the section in from a host file next to it:
+
+```nickel
+# envs/vm/apptainer.ncl
+(import "microvm.ncl") & {
+  project | force = "/path/to/project/on/the/cluster",
+  apptainer = {
+    image = "/path/to/myproject-tools.sif",
+    slurm = { account = "acct", partition = "small", time = "08:00:00" },
+    binds = [
+      { source = "/scratch/julia-depots" },
+      # Built by a separate job; skipped while it does not exist.
+      { source = "/scratch/sysimage/sys.so", target = "/var/lib/julia-sysimage.so",
+        readOnly = true, optional = true },
+    ],
+    env = { JULIA_DEPOT_PATH = "/work/.julia:/opt/site-depot" },
+  },
+}
+```
+
+Then the whole session is one flag:
+
+```bash
+vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit
+vm-launcher apptainer --policy envs/vm/apptainer.ncl shell
+```
+
+- **`image`**: else `--image`, else `$VM_LAUNCHER_IMAGE`. `--image` wins.
+- **`slurm`**: `account`, `partition`, `time`, `gpu` (`--gres`, also
+  `--nv`). Empty means the cluster's default; each flag of the same name wins.
+- **`binds`**: absolute paths, `target` defaults to `source`. They come after
+  the policy's own binds and before `--bind`. An `optional` bind whose
+  source is missing is skipped with a note instead of failing the start.
+- **`env`**: exported in the login profile after `env`, before `--env`.
+
+If `microvm.ncl` imports the contract from the NixOS host path, the
+launcher exports it against `$VM_LAUNCHER_CONTRACT` (or the contract next
+to the binary) through the host file's import too.
+
+One-off binds still go on the command line: `--bind /scratch/depot` or
 `--bind SRC:DST:ro`.
 
 ## Egress
