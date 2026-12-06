@@ -56,7 +56,7 @@ val binds : ?is_file:(string -> bool) -> Policy.t -> opts -> bind list
     empty read-only dir, or by [/dev/null] where [is_file] says the host
     path is a file (default: none are). *)
 
-val profile : Policy.t -> string
+val profile : ?extra_env:(string * string) list -> Policy.t -> string
 (** The login profile sourced by every shell in the cage
     ([/etc/vm-launcher/profile.sh]): agent-scoped secrets, then
     [policy.env], proxy and CA variables, git and Julia paths. *)

@@ -120,6 +120,10 @@ let test_job_fenced () =
   check "/tmp on node-local disk" (contains "--workdir \"$TMPW\"" j);
   check "tmp dir removed on exit" (contains "rm -rf \"$TMPW\"" j);
   (* The caller's environment must not leak into the cage. *)
+  check "site env exported last"
+    (let pr = Apptainer.profile ~extra_env:[ ("JULIA_DEPOT_PATH", "/work/.julia:/opt/d") ] p in
+     contains "export JULIA_DEPOT_PATH='/work/.julia:/opt/d'" pr
+     && index_of "env-vars" pr < index_of "/opt/d" pr);
   check "shell is cleanenv"
     (List.mem "--cleanenv" (Apptainer.shell_command ~instance:"i"))
 

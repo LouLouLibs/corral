@@ -592,6 +592,9 @@ Options:
   --bind SRC[:DST[:ro]]
                      extra bind, repeatable (e.g. the target of a symlink
                      inside the project)
+  --env NAME=VALUE   exported in the cage's login profile after the
+                     policy's env, repeatable (site values the policy,
+                     shared with the microVM, does not carry)
 
 A policy that imports the contract from the NixOS host path is exported
 against $VM_LAUNCHER_CONTRACT (or <prefix>/share/vm-launcher/contract.ncl
@@ -654,7 +657,7 @@ let export_policy path =
 
 let is_file f = Sys.file_exists f && not (Sys.is_directory f)
 
-let stage_apptainer ~source (p : Policy.t) (o : Apptainer.opts) =
+let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
   let s = o.state_dir ^ "/apptainer" in
   let etc_dir = s ^ "/etc" in
   Util.rm_rf etc_dir;
@@ -669,7 +672,7 @@ let stage_apptainer ~source (p : Policy.t) (o : Apptainer.opts) =
     Stage.proxy_auth_config ~etc_dir p.proxy_auth
   end;
   Stage.session_id ~etc_dir (Session_manifest.generate_id ());
-  Util.write_file ~perm:0o644 (etc_dir ^ "/profile.sh") (Apptainer.profile p);
+  Util.write_file ~perm:0o644 (etc_dir ^ "/profile.sh") (Apptainer.profile ~extra_env p);
   Util.write_file ~perm:0o644 (etc_dir ^ "/gitconfig") (Apptainer.gitconfig p);
   Util.write_file ~perm:0o755 (etc_dir ^ "/init.sh") (Apptainer.init_script p);
   (* Home-state files (e.g. an agent's login state next to its config
@@ -696,7 +699,8 @@ let do_apptainer args =
   let policy = ref None and image = ref (Sys.getenv_opt "VM_LAUNCHER_IMAGE")
   and project = ref None and time = ref None and partition = ref None
   and account = ref None and gpu = ref None and extra = ref []
-  and mode = ref `Print and egress = ref None and detach = ref false in
+  and mode = ref `Print and egress = ref None and detach = ref false
+  and extra_env = ref [] in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -722,6 +726,16 @@ let do_apptainer args =
         (match Apptainer.parse_bind v with
          | Ok b -> extra := !extra @ [ b ]
          | Error e -> bad "%s" e);
+        parse r
+    | "--env" :: v :: r ->
+        (match String.index_opt v '=' with
+         | Some i when i > 0
+                       && String.for_all
+                            (fun c -> c = '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                                      || (c >= '0' && c <= '9'))
+                            (String.sub v 0 i) ->
+             extra_env := !extra_env @ [ (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)) ]
+         | _ -> bad "apptainer: --env expects NAME=VALUE");
         parse r
     | "--print" :: r -> mode := `Print; parse r
     | "--submit" :: r -> mode := `Submit; parse r
@@ -848,7 +862,7 @@ let do_apptainer args =
       print_string
         (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
-      let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      let job = stage_apptainer ~extra_env:!extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       clear_ready ();
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
        | Unix.WEXITED 0, out ->
@@ -859,7 +873,7 @@ let do_apptainer args =
            then_shell id
        | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
   | `Attach jobid ->
-      let job = stage_apptainer ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      let job = stage_apptainer ~extra_env:!extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       let log = s ^ "/attach.log" in
       (* Detached step: it holds the instance for as long as the
          allocation lives, independent of this terminal. *)
