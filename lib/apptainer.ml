@@ -351,10 +351,11 @@ let job_script ?is_file (p : Policy.t) o =
   line "echo \"${SLURM_JOB_ID:-none}\" > \"$S/job.id\"";
   line "hostname > \"$S/job.node\"";
   line "rm -f \"$S/run/ready\" \"$S/run/egress.sock\"";
-  line "PROXY=";
+  line "PROXY= TMPW=";
   line "cleanup() {";
   line "  apptainer instance stop \"$NAME\" >/dev/null 2>&1 || true";
   line "  [ -n \"$PROXY\" ] && kill \"$PROXY\" 2>/dev/null || true";
+  line "  [ -n \"$TMPW\" ] && rm -rf \"$TMPW\" || true";
   line "}";
   line "trap cleanup EXIT INT TERM";
   if fenced p then begin
@@ -393,7 +394,13 @@ let job_script ?is_file (p : Policy.t) o =
         "--home"; s ^ "/home:" ^ home p ]
     (* No --pwd: `instance run` rejects it; init.sh does `cd /work`. *)
   in
+  (* /tmp: with --containall Apptainer gives the cage a tmpfs capped by the
+     site's sessiondir size (64 MB is common), too small for a Python or
+     Julia download. --workdir puts /tmp and /var/tmp on node-local disk. *)
+  line "TMPW=\"${TMPDIR:-/tmp}/$NAME-${SLURM_JOB_ID:-$$}\"";
+  line "mkdir -p -m 700 \"$TMPW\"";
   line "apptainer instance run %s \\" (words flags);
+  line "    --workdir \"$TMPW\" \\";
   List.iter (fun bd -> line "    %s \\" (bind_flag bd)) (binds ?is_file p o);
   line "    \"$IMAGE\" \"$NAME\" /bin/bash %s/init.sh" etc;
   line "";
@@ -403,5 +410,15 @@ let job_script ?is_file (p : Policy.t) o =
   line "done";
   Buffer.contents b
 
+(* --cleanenv: without it the caller's whole environment (UV_CACHE_DIR,
+   XDG_*_HOME, ... pointing at host paths that are not mounted) leaks into
+   the cage; the login shell's profile.sh sets what the cage needs. TERM
+   survives --cleanenv; COLORTERM does not, so pass it on. *)
 let shell_command ~instance =
-  [ "apptainer"; "exec"; "--pwd"; "/work"; "instance://" ^ instance; "/bin/bash"; "-l" ]
+  let colorterm =
+    match Sys.getenv_opt "COLORTERM" with
+    | Some v when v <> "" -> [ "--env"; "COLORTERM=" ^ v ]
+    | _ -> []
+  in
+  [ "apptainer"; "exec"; "--cleanenv" ] @ colorterm
+  @ [ "--pwd"; "/work"; "instance://" ^ instance; "/bin/bash"; "-l" ]

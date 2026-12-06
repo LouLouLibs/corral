@@ -115,7 +115,13 @@ let test_job_fenced () =
   check "home" (contains "'/state/myproject/apptainer/home:/home/alice-vm'" j);
   check "no GPU" (not (contains "--nv" j));
   (* `apptainer instance run` has no --pwd flag and exits with its usage. *)
-  check "no --pwd for instance run" (not (contains "--pwd" j))
+  check "no --pwd for instance run" (not (contains "--pwd" j));
+  (* The site's 64 MB sessiondir tmpfs is too small for /tmp. *)
+  check "/tmp on node-local disk" (contains "--workdir \"$TMPW\"" j);
+  check "tmp dir removed on exit" (contains "rm -rf \"$TMPW\"" j);
+  (* The caller's environment must not leak into the cage. *)
+  check "shell is cleanenv"
+    (List.mem "--cleanenv" (Apptainer.shell_command ~instance:"i"))
 
 let test_job_unfenced_gpu () =
   let p = policy ~mode:Policy.Unrestricted () in

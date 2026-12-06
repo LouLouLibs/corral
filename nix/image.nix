@@ -39,13 +39,51 @@ let
   # Always present, whatever the policy lists: a shell, coreutils, the CA
   # bundle, and vm-egress-proxy (the apptainer backend runs it on the host
   # side of the cage from this same image, so its version matches).
-  base = with pkgs; [ bashInteractive coreutils cacert egressProxy ];
+  #
+  # Plus what any NixOS system (so the microVM guest) has whatever the policy
+  # says: archives, diff, curl, file, hostname. grep/find/awk are left to
+  # the policy (rg, fd, mlr/xan are the usual picks).
+  base = with pkgs; [
+    bashInteractive coreutils cacert egressProxy
+    diffutils gnutar gzip xz unzip curl file hostname
+  ];
+
+  # nix-ld, as the guest enables it: a loader at the standard path, so
+  # generic-Linux binaries (uv's python-build-standalone CPython, prebuilt
+  # wheels' helpers, juliaup's Julia) start. NIX_LD / NIX_LD_LIBRARY_PATH in
+  # Env point it at the real glibc loader and the same libraries as the guest.
+  nixLdRoot = pkgs.runCommand "nix-ld-root" { } ''
+    mkdir -p $out/lib64
+    ln -s ${pkgs.nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
+  '';
+  nixLdLibs = pkgs.buildEnv {
+    name = "nix-ld-libs";
+    paths = with pkgs; [ stdenv.cc.cc.lib zlib openssl.out curl.out ];
+    ignoreCollisions = true;
+    pathsToLink = [ "/lib" ];
+    extraPrefix = "/share/nix-ld";
+  };
+
+  # fontconfig with a font and a config: without them ImageMagick cannot
+  # draw text ("unable to read font"). The cache goes under $HOME/.cache.
+  fontsConf = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+  # ImageMagick's default font is Helvetica, which its own type maps send to
+  # Ghostscript font files that are not here ("unable to read font `'"), so a
+  # bare `-annotate` or `montage -label` fails. Map Helvetica to DejaVu Sans.
+  magickConfig = pkgs.writeTextDir "type.xml" ''
+    <?xml version="1.0" encoding="UTF-8"?>
+    <typemap>
+      <type name="Helvetica" fullname="DejaVu Sans" family="Helvetica" foundry="DejaVu"
+        weight="400" style="normal" stretch="normal" format="truetype"
+        glyphs="${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf"/>
+    </typemap>
+  '';
 
   # One merged /bin and /share. Collisions between tools (two packages
   # shipping the same helper) are not an error here, as on the guest PATH.
   root = pkgs.buildEnv {
     name = "${name}-root";
-    paths = base ++ toolPkgs ++ lib.optional (rPackages != [ ]) rWithPkgs;
+    paths = base ++ [ nixLdLibs ] ++ toolPkgs ++ lib.optional (rPackages != [ ]) rWithPkgs;
     pathsToLink = [ "/bin" "/share" ];
     ignoreCollisions = true;
   };
@@ -56,6 +94,7 @@ pkgs.dockerTools.buildLayeredImage {
   inherit name tag;
   contents = [
     root
+    nixLdRoot
     pkgs.dockerTools.usrBinEnv       # /usr/bin/env, for `#!/usr/bin/env` scripts
     pkgs.dockerTools.caCertificates  # /etc/ssl/certs
     pkgs.dockerTools.fakeNss         # /etc/passwd, /etc/group (Apptainer overlays its own)
@@ -86,6 +125,10 @@ pkgs.dockerTools.buildLayeredImage {
       "NIX_SSL_CERT_FILE=${caBundle}"
       "CURL_CA_BUNDLE=${caBundle}"
       "REQUESTS_CA_BUNDLE=${caBundle}"
+      "NIX_LD=${pkgs.stdenv.cc.bintools.dynamicLinker}"
+      "NIX_LD_LIBRARY_PATH=/share/nix-ld/lib"
+      "FONTCONFIG_FILE=${fontsConf}"
+      "MAGICK_CONFIGURE_PATH=${magickConfig}"
     ];
   };
   # Large tool sets (TeX, Julia) share most store paths between rebuilds;
