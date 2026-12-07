@@ -523,6 +523,24 @@ let test_cli_apptainer_policy_section () =
   assert_b "a missing optional bind is skipped" (not (contains "/opt/x" so));
   assert_b "and said so" (contains "not-here" se)
 
+(* #22: --print-policy prints the exported policy as JSON (what mkImage
+   builds from), and needs no image. *)
+let test_cli_apptainer_print_policy () =
+  with_temp_base @@ fun base ->
+  let state_base = base ^ "/state" and home = base ^ "/home" and xdg = base ^ "/xdg" in
+  List.iter (fun d -> Unix.mkdir d 0o755) [ state_base; home; xdg ];
+  write_policy ~path:(base ^ "/microvm.ncl") ~project:base ~tools_ncl:"[\"coreutils\", \"jq\"]" ();
+  let rc, so, se =
+    spawn_main
+      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg ]
+      [ "apptainer"; "--policy"; base ^ "/microvm.ncl"; "--print-policy" ]
+  in
+  if rc <> 0 then failwith ("apptainer --print-policy failed: " ^ se);
+  let j = Yojson.Safe.from_string so in
+  let open Yojson.Safe.Util in
+  assert_b "tools" (List.map to_string (to_list (member "tools" j)) = [ "coreutils"; "jq" ]);
+  assert_b "agent package" (to_string (member "package" (member "agent" j)) <> "")
+
 (* A shared policy that imports the contract from the NixOS host path,
    reached through a host file that imports it: on a host without that
    path both are exported against $VM_LAUNCHER_CONTRACT. *)
@@ -571,6 +589,7 @@ let cases =
     "cli-egress-noblock-show", test_cli_egress_noblock_show;
     "cli-egress-bad-value-exits-two", test_cli_egress_bad_value_exits_two;
     "cli-apptainer-policy-section", test_cli_apptainer_policy_section;
+    "cli-apptainer-print-policy", test_cli_apptainer_print_policy;
     "cli-apptainer-contract-through-import", test_cli_apptainer_contract_through_import;
   ]
 

@@ -8,7 +8,7 @@ vm-launcher down [ID]
 vm-launcher ls [--all]
 vm-launcher clean ID… | --exited
 vm-launcher --version | --version-long
-vm-launcher apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell)
+vm-launcher apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | --print-policy)
 ```
 
 ## Launching
@@ -54,6 +54,8 @@ job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
 | `--gpu GRES` | `sbatch --gres`; also adds `--nv`. |
 | `--exclude NODES` | `sbatch --exclude`, comma-separated; added to `apptainer.slurm.exclude`. |
 | `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
+| `--print-policy` | Print the policy as JSON, exported through this binary's contract: what `mkImage { policy = …; }` builds from. |
+| `--ignore-image-mismatch` | Start even if the image's manifest lacks a tool or R package the policy lists; see [the image check](container/index.md#the-image-checks-itself-against-the-policy). |
 | `--egress MODE` | `fenced` (default), `unfenced` or `airgap`, as for a VM. |
 | `--bind SRC[:DST[:ro]]` | Extra bind, repeatable, after the policy's. |
 | `--env NAME=VALUE` | Exported in the login profile after the policy's `env` and `apptainer.env`. |

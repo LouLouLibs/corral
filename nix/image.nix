@@ -10,21 +10,52 @@
 #
 # The image is built where Nix is (the site's CI) and pushed to a registry;
 # the cluster only runs `apptainer pull docker://...`.
+#
+# `policy` builds it from the policy itself (#22): the JSON that
+# `vm-launcher apptainer --policy FILE --print-policy` prints, as a path or
+# an attrset. Its `tools`, each agent's `package` and `r.packages` make the
+# tool set, so the image cannot drift from a hand-made copy of the list.
+# `tools` and `rPackages` add to it (or are the whole list without a
+# policy); `extraTools` names what the site needs beyond the policy.
+#
+# The image carries /etc/vm-launcher-image.json, the names it was built
+# from; the launcher compares it with the policy before each start.
 { lib, mkGuest, vmLauncherPkg }:
 { name ? "vm-launcher-tools"
 , tag ? "latest"
-, tools
+, policy ? null
+, tools ? [ ]
+, extraTools ? [ ]
 , rPackages ? [ ]
 , extraModules ? [ ]
 }:
 let
   pkgs = (mkGuest { inherit extraModules; }).pkgs;
 
-  toolPkgs = map (n: pkgs.${n}) (lib.unique tools);
+  pol =
+    if policy == null then { }
+    else if builtins.isAttrs policy then policy
+    else builtins.fromJSON (builtins.readFile policy);
+  # The same list as the launcher's Apptainer.image_tools: tools, then each
+  # declared agent's package.
+  agentPackages =
+    map (a: a.package) ([ (pol.agent or { package = "claude-code"; }) ] ++ (pol.extraAgents or [ ]));
+  allTools = lib.unique (
+    (if policy == null then [ ] else (pol.tools or [ ]) ++ agentPackages)
+    ++ tools ++ extraTools);
+  allRPackages = lib.unique ((pol.r.packages or [ ]) ++ rPackages);
+
+  manifest = pkgs.writeText "vm-launcher-image.json" (builtins.toJSON {
+    inherit name;
+    tools = allTools;
+    rPackages = allRPackages;
+  });
+
+  toolPkgs = map (n: pkgs.${n}) allTools;
 
   # Same wrapper as the guest's policy.r.packages: bare R has no library path.
   rWithPkgs = pkgs.rWrapper.override {
-    packages = map (n: pkgs.rPackages.${n}) rPackages;
+    packages = map (n: pkgs.rPackages.${n}) allRPackages;
   };
 
   # Just the proxy binary. The launcher package lists its OCaml libraries
@@ -83,7 +114,7 @@ let
   # shipping the same helper) are not an error here, as on the guest PATH.
   root = pkgs.buildEnv {
     name = "${name}-root";
-    paths = base ++ [ nixLdLibs ] ++ toolPkgs ++ lib.optional (rPackages != [ ]) rWithPkgs;
+    paths = base ++ [ nixLdLibs ] ++ toolPkgs ++ lib.optional (allRPackages != [ ]) rWithPkgs;
     pathsToLink = [ "/bin" "/share" ];
     ignoreCollisions = true;
   };
@@ -107,8 +138,9 @@ pkgs.dockerTools.buildLayeredImage {
   # exist in container"), and without that entry whoami, ssh and anything else
   # that looks the user up fail. Make them real files.
   extraCommands = ''
-    mkdir -p work tmp
+    mkdir -p work tmp etc
     chmod 1777 tmp
+    cp ${manifest} etc/vm-launcher-image.json
     for f in etc/passwd etc/group; do
       if [ -L "$f" ]; then
         cp --remove-destination "$(readlink -f "$f")" "$f"

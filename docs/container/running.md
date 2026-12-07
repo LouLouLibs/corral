@@ -26,6 +26,9 @@ scancel <jobid>                                                          # stop 
   `resources`.
 - **`--print`** writes the job script to stdout and changes nothing. Read it
   before a first `--submit`.
+- **Before `--submit` and `--attach-to`**, the image is checked against the
+  policy; a tool the policy lists and the image lacks stops the start. See
+  [the image check](index.md#the-image-checks-itself-against-the-policy).
 
 Run one session per policy at a time: a second `--submit` shares the first
 one's state dir and instance name. Wait until `squeue` no longer lists the

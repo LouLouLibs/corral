@@ -123,7 +123,8 @@
       # OCI image of a guest's tool set, for the Apptainer backend (#18).
       # Same tool resolution as mkGuest (site overlays via extraModules);
       # see nix/image.nix.
-      #   inputs.vm-launcher.mkImage { tools = [ "git" "jq" ]; extraModules = [ ... ]; }
+      #   inputs.vm-launcher.mkImage { policy = ./policy.json; extraModules = [ ... ]; }
+      #   inputs.vm-launcher.mkImage { tools = [ "git" "jq" ]; }
       mkImage = import ./nix/image.nix {
         inherit (pkgs) lib;
         inherit mkGuest;
@@ -138,9 +139,11 @@
         # PATH too (it prints nothing off-VM), keeping one source of truth.
         vm-egress-status = import ./nix/guest/vm-egress-status.nix { inherit pkgs; };
         # Small image built by CI so the mkImage path is exercised on every PR.
+        # Built from a policy, as `--print-policy` prints it (#22); the
+        # agent's package is jq here only to keep the image small.
         ociImage-example = mkImage {
           name = "vm-launcher-example";
-          tools = [ "git" "jq" ];
+          policy = { tools = [ "git" ]; agent.package = "jq"; r.packages = [ ]; };
         };
       };
 
