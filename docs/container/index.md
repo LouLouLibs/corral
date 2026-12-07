@@ -1,0 +1,87 @@
+# The container: Apptainer on Slurm
+
+A shared HPC cluster has no KVM, no tap pool and no root, but it usually has
+Slurm and Apptainer with unprivileged user namespaces. `vm-launcher apptainer`
+runs the same policy there, as an Apptainer instance inside a Slurm job (#18).
+The agent gets the same tools, the same `/work` with its read-only and hidden
+carve-outs, and the same egress fence as in the microVM.
+
+This part covers:
+
+- this page: the two halves (an image and a transcriber), and what is
+  different from the microVM;
+- [Running on Slurm](running.md): starting a session, the host file with the
+  `apptainer` section, which node it lands on, how long it lives;
+- [Inside the container](inside.md): how each policy field maps, egress,
+  what persists.
+
+## The two halves
+
+**1. An image of the policy's tools, built by Nix.** `mkImage` resolves tool
+names the way the microVM guest does (`pkgs.${name}`, through the same module
+evaluation), so a site's overlays apply unchanged. Build it wherever Nix runs,
+usually the site's CI, and push it to a registry:
+
+```nix
+# in the site flake
+packages.x86_64-linux.agent-image = inputs.vm-launcher.mkImage {
+  name = "myproject-tools";
+  tools = [ "git" "gh" "jq" "ripgrep" "uv" "julia-bin" "claude-code" ];
+  rPackages = [ "readxl" ];
+  extraModules = [ ./my-site-guest.nix ];   # the overlays mkGuest uses
+};
+```
+
+```bash
+nix build .#agent-image                     # a docker archive
+skopeo copy docker-archive:result docker://ghcr.io/myorg/myproject-tools:latest
+```
+
+On the cluster, nothing is built; you only pull:
+
+```bash
+apptainer pull myproject-tools.sif docker://ghcr.io/myorg/myproject-tools:latest
+```
+
+Or build it on the cluster itself, if Nix runs there (for example in an
+unprivileged `nixos/nix` Apptainer sandbox with `sandbox = false`), and
+convert the archive directly. Apptainer's `docker-archive:` reader wants the
+outer tar uncompressed, and mksquashfs is much faster with a node-local
+temp dir:
+
+```bash
+nix build .#agent-image && gunzip -c result > image.tar
+APPTAINER_TMPDIR=$TMPDIR apptainer build myproject-tools.sif docker-archive://image.tar
+```
+
+The tool list is part of the image. Changing `tools` means a new image.
+
+**2. The transcriber.** `vm-launcher apptainer` reads the policy and writes a
+Slurm job that runs the image. With the cluster's settings in a host file
+(see [Running on Slurm](running.md#host-settings-the-apptainer-section)),
+a session is:
+
+```bash
+vm-launcher apptainer --policy envs/vm/apptainer.ncl --print    # show the job, change nothing
+vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit   # sbatch it, wait, open a shell
+vm-launcher apptainer --policy envs/vm/apptainer.ncl shell      # another shell, from any node
+```
+
+The binary needs no Nix on the cluster: put it anywhere on `PATH`, with a
+copy of `policy/contract.ncl` (see
+[the contract path](inside.md#contract-path)).
+
+## Differences from the microVM
+
+- **Isolation:** namespaces, not a guest kernel. This is weaker than a VM.
+  The fence holds, but a kernel bug is shared with the host.
+- **Shares:** binds, not virtiofs.
+- **Memory:** Slurm's cgroup sets the limit; there is no balloon and no OOM
+  bookkeeping in `vm-launcher ls`.
+- **Packages:** the tool set is fixed in the image, and `nix` is not
+  available inside the cage.
+- **Lifetime:** the session is a Slurm job, so it ends at the job's time
+  limit, not at `vm-launcher down`. See
+  [how long a session lives](running.md#how-long-a-session-lives).
+- **No `attach`, `down` or `ls`:** `vm-launcher apptainer … shell` opens a
+  shell, `scancel` stops the job, and `squeue` lists it.

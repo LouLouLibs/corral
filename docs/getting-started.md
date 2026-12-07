@@ -1,5 +1,9 @@
 # Getting started
 
+This is Part 1: the microVM, on a NixOS host with KVM. On a Slurm cluster
+without KVM, see Part 2, [The container](container/index.md); the policy
+you write below works there too.
+
 ## What you need
 
 - A **NixOS host with KVM** (`/dev/kvm`). The guest is built with

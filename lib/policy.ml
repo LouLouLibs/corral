@@ -76,13 +76,15 @@ type apptainer = {
   partition : string option;
   time : string option;
   gpu : string option;
+  exclude : string list;
+  exclude_launch_node : bool;
   binds : apptainer_bind list;
   site_env : (string * string) list;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
-    binds = []; site_env = [] }
+    exclude = []; exclude_launch_node = true; binds = []; site_env = [] }
 
 type guest = {
   hostname : string option;
@@ -414,6 +416,10 @@ let parse_apptainer j =
     partition = slurm "partition";
     time = slurm "time";
     gpu = slurm "gpu";
+    exclude =
+      in_field_or "slurm" [] (fun s -> List.filter (( <> ) "") (in_field_or "exclude" [] string_list s)) j;
+    exclude_launch_node =
+      in_field_or "slurm" true (fun s -> in_field_or "excludeLaunchNode" true must_bool s) j;
     binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
   }
@@ -725,7 +731,8 @@ let json_of_apptainer (a : apptainer) =
       "slurm",
       `Assoc
         [ "account", s a.account; "partition", s a.partition; "time", s a.time;
-          "gpu", s a.gpu ];
+          "gpu", s a.gpu; "exclude", json_of_string_list a.exclude;
+          "excludeLaunchNode", `Bool a.exclude_launch_node ];
       "binds",
       `List
         (List.map
