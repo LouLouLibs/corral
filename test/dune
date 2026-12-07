@@ -17,7 +17,7 @@
 (test
  (name test_cli)
  (libraries vm_launcher_lib)
- (deps ../bin/main.exe))
+ (deps ../bin/main.exe ../policy/contract.ncl))
 
 ; End-to-end VM boot test. Gated on VM_LAUNCHER_E2E=1 at runtime — the
 ; binary itself prints a skip message and exits 0 when the env var
@@ -28,3 +28,9 @@
  (name test_e2e_vm)
  (libraries vm_launcher_lib)
  (deps ../bin/main.exe))
+
+; Apptainer backend (#18): rendered binds / profile / init.sh / job.sh.
+(test
+ (name test_apptainer)
+ (libraries vm_launcher_lib yojson)
+ (deps (glob_files fixtures/*.json)))

@@ -8,7 +8,7 @@
 val egress_hosts : etc_dir:string -> Policy.t -> unit
 (** Write [etc_dir/egress-hosts]. *)
 
-val instructions : etc_dir:string -> Policy.t -> unit
+val instructions : ?backend:Render.backend -> etc_dir:string -> Policy.t -> unit
 (** Write [etc_dir/instructions/<name>/<instructions_file>] for every
     declared agent (e.g. [instructions/claude/CLAUDE.md] and
     [instructions/codex/AGENTS.md]). Namespaced by agent name so two
@@ -102,6 +102,6 @@ val resolve_shares : Policy.t -> Policy.t
     and the guest seeing an empty mount with no diagnostic at boot. *)
 
 val all :
-  etc_dir:string -> source:Resolver.policy_source -> Policy.t -> unit
+  ?backend:Render.backend -> etc_dir:string -> source:Resolver.policy_source -> Policy.t -> unit
 (** Convenience: [egress_hosts; instructions; microvm_loaded; secrets]
     in that order. *)

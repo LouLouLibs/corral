@@ -8,7 +8,11 @@ val egress_hosts : Policy.t -> string
     file at start-up; the order doesn't matter to the proxy but is
     preserved here for human diff-ability. *)
 
-val instructions : agent:Policy.agent -> Policy.t -> string
+type backend = Microvm | Apptainer
+(** Where the session runs: the text describes a microVM or an Apptainer
+    container under Slurm. The policy-derived parts are the same. *)
+
+val instructions : ?backend:backend -> agent:Policy.agent -> Policy.t -> string
 (** The auto-generated instructions file for ONE agent (named by
     [agent.instructions_file], e.g. CLAUDE.md) the guest's
     [agent-home-init] service concatenates with the host-side file (if

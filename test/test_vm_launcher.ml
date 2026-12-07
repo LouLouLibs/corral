@@ -754,6 +754,23 @@ let test_render_instructions () =
   assert_b "no project-specific section when blank"
     (not (contains "Project-specific guidance" md))
 
+(* An Apptainer session is told it is a container under Slurm, not a
+   microVM: none of the guest-only claims (tinyproxy log, tmpfs root,
+   erofs store, `vm-launcher --policy`) and the same policy-derived parts. *)
+let test_instructions_apptainer () =
+  let _, p = parse_fixture "sample-project.json" in
+  let md = Render.instructions ~backend:Render.Apptainer ~agent:p.agent p in
+  assert_b "says Apptainer" (contains "Apptainer container" md);
+  assert_b "not a microVM" (not (contains "microVM" md));
+  List.iter
+    (fun s -> assert_b ("no " ^ s) (not (contains s md)))
+    [ "tinyproxy"; "tmpfs root"; "erofs"; "VM restarts" ];
+  assert_b "policy changes through apptainer" (contains "vm-launcher apptainer --policy" md);
+  assert_b "lists the egress hosts" (contains "api.anthropic.com" md);
+  assert_b "JULIA_PROJECT still there" (contains "JULIA_PROJECT=/work/env/julia" md);
+  assert_b "default is the microVM text"
+    (contains "NixOS microVM" (Render.instructions ~agent:p.agent p))
+
 (* The instructions only claim what the policy provides: no julia tool,
    no julia lines; no GH_TOKEN secret, no "GH_TOKEN is preset". A stock
    VM would otherwise be told about a JULIA_PROJECT and a depot that
@@ -4662,6 +4679,7 @@ let cases =
     "resolver-load-default", test_load_default;
     "render-egress-hosts", test_render_egress_hosts;
     "render-instructions", test_render_instructions;
+    "render-instructions-apptainer", test_instructions_apptainer;
     "render-instructions-gated-on-policy",
       test_render_instructions_gated_on_policy;
     "render-instructions-with-instructions", test_render_instructions_with_instructions;

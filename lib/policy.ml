@@ -63,6 +63,27 @@ type git_identity = {
 type julia = { env : string }
 type r = { packages : string list }
 
+type apptainer_bind = {
+  src : string;
+  dst : string;
+  ro : bool;
+  optional : bool;
+}
+
+type apptainer = {
+  image : string option;
+  account : string option;
+  partition : string option;
+  time : string option;
+  gpu : string option;
+  binds : apptainer_bind list;
+  site_env : (string * string) list;
+}
+
+let no_apptainer =
+  { image = None; account = None; partition = None; time = None; gpu = None;
+    binds = []; site_env = [] }
+
 type guest = {
   hostname : string option;
   username : string option;
@@ -162,6 +183,7 @@ type t = {
   login_message : string option;
   startup : startup;
   guest : guest;
+  apptainer : apptainer;
 }
 
 (* Parser. Internal exception → top-level result; gives us cheap
@@ -354,6 +376,47 @@ let parse_git j =
 
 let parse_julia j = { env = in_field "env" must_string j }
 let parse_r j = { packages = in_field "packages" string_list j }
+
+(* env-style object: NAME -> string, names checked like [env]. *)
+let parse_env_object what j =
+  match j with
+  | `Null -> []
+  | `Assoc kvs ->
+      List.map
+        (fun (k, v) ->
+          if not (valid_env_name k) then
+            fail "%s: invalid env-var name %S (must match [A-Z_][A-Z0-9_]*)" what k;
+          (try (k, must_string v)
+           with Parse_error msg -> fail "%s.%s: %s" what k msg))
+        kvs
+  | j' -> fail "%s: expected object, got %s" what (Yojson.Safe.to_string j')
+
+let parse_apptainer_bind j =
+  let abs what x =
+    if String.length x = 0 || x.[0] <> '/' then
+      fail "apptainer.binds: %s must be an absolute path, got %S" what x
+  in
+  let src = in_field "source" must_string j in
+  abs "source" src;
+  let dst =
+    match opt_str (in_field_or "target" "" must_string j) with
+    | Some d -> abs "target" d; d
+    | None -> src
+  in
+  { src; dst; ro = in_field_or "readOnly" false must_bool j;
+    optional = in_field_or "optional" false must_bool j }
+
+let parse_apptainer j =
+  let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
+  {
+    image = opt_str (in_field_or "image" "" must_string j);
+    account = slurm "account";
+    partition = slurm "partition";
+    time = slurm "time";
+    gpu = slurm "gpu";
+    binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
+    site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
+  }
 
 let parse_guest j =
   {
@@ -561,6 +624,8 @@ let parse_policy j =
     guest =
       in_field_or "guest"
         { hostname = None; username = None } parse_guest j;
+    (* Only the apptainer backend reads it; a microVM policy has none. *)
+    apptainer = in_field_or "apptainer" no_apptainer parse_apptainer j;
   }
 
 (* Every agent in the session, default first. The order is load-bearing:
@@ -652,6 +717,26 @@ let json_of_git (g : git_identity) =
 let json_of_julia (j : julia) = `Assoc [ "env", `String j.env ]
 let json_of_r (r : r) = `Assoc [ "packages", json_of_string_list r.packages ]
 
+let json_of_apptainer (a : apptainer) =
+  let s = json_of_opt_str in
+  `Assoc
+    [
+      "image", s a.image;
+      "slurm",
+      `Assoc
+        [ "account", s a.account; "partition", s a.partition; "time", s a.time;
+          "gpu", s a.gpu ];
+      "binds",
+      `List
+        (List.map
+           (fun (b : apptainer_bind) ->
+             `Assoc
+               [ "source", `String b.src; "target", `String b.dst;
+                 "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
+           a.binds);
+      "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
+    ]
+
 let json_of_on_failure = function
   | On_failure_warn -> `String "warn"
   | On_failure_block -> `String "block"
@@ -720,7 +805,7 @@ let json_of_agent (a : agent) =
 
 let to_json t =
   `Assoc
-    [
+    ([
       "project", `String t.project;
       "work", json_of_work t.work;
       "inputs", json_of_string_list t.inputs;
@@ -745,3 +830,5 @@ let to_json t =
       "startup", json_of_startup t.startup;
       "guest", json_of_guest t.guest;
     ]
+    (* Left out when empty, so a microVM policy's JSON is unchanged. *)
+    @ (if t.apptainer = no_apptainer then [] else [ "apptainer", json_of_apptainer t.apptainer ]))
