@@ -1,4 +1,4 @@
-/* vm-launcher docs in the LouLouLibs house style:
+/* corral docs in the LouLouLibs house style:
    system sans on off-white, a narrow reading column, small numbered
    headings, dotted links, a green accent and a boxed contents list. */
 
@@ -241,6 +241,6 @@
 .VPSidebarItem .text { font-size: 13px; }
 .VPSidebarItem.level-0 > .item > .text { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--bb-secondary); }
 
-/* vm-launcher: reference tables lead with a flag or field name; keep it on
+/* corral: reference tables lead with a flag or field name; keep it on
    one line (`--policy PATH`, `work.readOnly`) instead of wrapping. */
 .vp-doc td:first-child code { white-space: nowrap; }

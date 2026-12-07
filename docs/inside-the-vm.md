@@ -66,18 +66,18 @@ say the same thing.
 ## Useful files
 
 ```bash
-cat /etc/vm-launcher/egress-hosts           # this session's allowlist
-cat /etc/vm-launcher/microvm-loaded.json    # the fully resolved policy
-cat /etc/vm-launcher/session-id             # matches ~/.local/state/microvm/sessions/<id>/ on the host
-cat /var/lib/vm-launcher-state/startup.log  # output of policy.startup.commands
+cat /etc/corral/egress-hosts           # this session's allowlist
+cat /etc/corral/microvm-loaded.json    # the fully resolved policy
+cat /etc/corral/session-id             # matches ~/.local/state/microvm/sessions/<id>/ on the host
+cat /var/lib/corral-state/startup.log  # output of policy.startup.commands
 ```
 
 ## Units worth knowing
 
 ```bash
-systemctl status vm-egress-proxy            # the egress proxy (listens on :3128)
-journalctl -u vm-egress-proxy               # allowed/denied connections
-journalctl -u vm-launcher-startup-hooks     # your startup commands
+systemctl status corral-egress-proxy            # the egress proxy (listens on :3128)
+journalctl -u corral-egress-proxy               # allowed/denied connections
+journalctl -u corral-startup-hooks     # your startup commands
 journalctl -u agent-home-init               # how ~/.claude etc. were assembled
 systemctl status agent-sync.path            # syncFiles watcher, when used
 ```

@@ -14,9 +14,9 @@ comes from and where it differs.
 | `work.hidden` | an empty read-only dir over a directory, `/dev/null` over a file |
 | `inputs`, `shares` | binds at `/inputs/<basename>` and at their `mountPoint` |
 | `egress.hosts`, `proxyAuth` | see [Egress](#egress) |
-| `secrets` (`'agent`), `env` | `/etc/vm-launcher/agent-secrets/`, `env-vars`, sourced by every login shell |
+| `secrets` (`'agent`), `env` | `/etc/corral/agent-secrets/`, `env-vars`, sourced by every login shell |
 | `secrets` (`'proxy`) | read by the host-side proxy only; shadowed in the cage |
-| `git` | `/etc/vm-launcher/gitconfig` (identity, `allowedGithubOrgs` rewrites) |
+| `git` | `/etc/corral/gitconfig` (identity, `allowedGithubOrgs` rewrites) |
 | `auth = 'bind`, agent profiles | config dir bound read-only; `~/<configDir>` built from it as in the guest |
 | `resources` | `--cpus-per-task`, `--mem` |
 | `startup.commands` | run in `/work` before the session is marked ready |
@@ -27,9 +27,9 @@ comes from and where it differs.
 ## Egress
 
 The cage runs with `--net --network none`: it has loopback and nothing else.
-The allowlisting proxy, `vm-egress-proxy`, runs from the same image on the
+The allowlisting proxy, `corral-egress-proxy`, runs from the same image on the
 host side of the job, with the host's network. It listens on a socket in a
-`0700` directory that is also bound into the cage. Inside, `vm-egress-proxy
+`0700` directory that is also bound into the cage. Inside, `corral-egress-proxy
 --relay-from 127.0.0.1:3128 --relay-to unix:…` gives tools the usual
 `HTTPS_PROXY=http://127.0.0.1:3128`. So the allowlist is enforced, not
 advisory: a process that ignores the proxy variables has no route out.
@@ -56,9 +56,9 @@ credential helper in `.gitconfig`) are there in every later session.
 ## Contract path
 
 Policies import the contract from the NixOS host path
-`/run/current-system/sw/share/vm-launcher/contract.ncl`. Where that path does
+`/run/current-system/sw/share/corral/contract.ncl`. Where that path does
 not exist, the launcher exports a sibling copy of the policy that imports
-`$VM_LAUNCHER_CONTRACT` instead (default:
-`<prefix>/share/vm-launcher/contract.ncl` next to the binary). This applies
+`$CORRAL_CONTRACT` instead (default:
+`<prefix>/share/corral/contract.ncl` next to the binary). This applies
 through imports too: a host file that imports `microvm.ncl`, which imports
 the contract, works unchanged.

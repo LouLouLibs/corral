@@ -71,9 +71,9 @@ let copy_file ?(perm = 0o644) src dst =
   write_file ~perm dst (read_file src)
 
 let nixos_config_attr () =
-  match Sys.getenv_opt "VM_LAUNCHER_NIXOS_CONFIG" with
+  match Sys.getenv_opt "CORRAL_NIXOS_CONFIG" with
   | Some s when s <> "" -> s
-  | _ -> "vmLauncher"
+  | _ -> "corral"
 
 (* Spawn [prog args], capture stdout into a string. stderr is inherited
    so the user still sees diagnostics. [env] defaults to the current
@@ -154,13 +154,13 @@ let log_line ~tag_codes ~body_codes ~name fmt =
       flush stderr)
     fmt
 
-let log_info ?(name = "vm-launcher") fmt =
+let log_info ?(name = "corral") fmt =
   log_line ~tag_codes:"1;36" ~body_codes:"" ~name fmt
 
-let log_warn ?(name = "vm-launcher") fmt =
+let log_warn ?(name = "corral") fmt =
   log_line ~tag_codes:"1;33" ~body_codes:"33" ~name fmt
 
-let log_error ?(name = "vm-launcher") fmt =
+let log_error ?(name = "corral") fmt =
   log_line ~tag_codes:"1;31" ~body_codes:"31" ~name fmt
 
 (* A phase marker — the ordered milestones of a launch (build, stage,
@@ -168,5 +168,5 @@ let log_error ?(name = "vm-launcher") fmt =
    run-of-the-mill info lines and demarcate where subprocess output
    (nix, cloud-hypervisor) begins. With color off it degrades to
    "<name>: ▶ <message>". *)
-let log_phase ?(name = "vm-launcher") fmt =
+let log_phase ?(name = "corral") fmt =
   log_line ~tag_codes:"1;36" ~body_codes:"1" ~name ("\xe2\x96\xb6 " ^^ fmt)

@@ -9,10 +9,10 @@
     response back unchanged.
 
     The intent is to live in a binary's accept loop (see
-    [bin/vm_egress_proxy.ml]) but be reachable from in-process tests
+    [bin/corral_egress_proxy.ml]) but be reachable from in-process tests
     without spawning a subprocess. *)
 
-open Vm_launcher_lib
+open Corral_lib
 
 type mitm_state
 (** Opaque session state. Constructed once per proxy run; shared by

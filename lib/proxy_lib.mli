@@ -1,4 +1,4 @@
-(** Pure helpers for the egress proxy ([bin/vm_egress_proxy.ml]).
+(** Pure helpers for the egress proxy ([bin/corral_egress_proxy.ml]).
 
     The IO + Lwt loop lives in the binary; the matching / parsing
     semantics live here so tests can fingerprint them without a
@@ -16,7 +16,7 @@ val host_allowed : allowlist:string list -> host:string -> bool
     of bypass that a naive [String.suffix] would allow.
 
     Note: stricter than tinyproxy's regex-line semantics — the bash
-    launcher's [/etc/vm-launcher/egress-hosts] entries are already plain
+    launcher's [/etc/corral/egress-hosts] entries are already plain
     hostnames in practice, so this is "drop-in with security hardening". *)
 
 type upstream_rule = {

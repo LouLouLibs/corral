@@ -1,11 +1,11 @@
 let log fmt = Util.log_info fmt
 let log_phase fmt = Util.log_phase fmt
 
-(* VM_LAUNCHER_VERBOSE=1 restores the per-share virtiofsd lines (one per
+(* CORRAL_VERBOSE=1 restores the per-share virtiofsd lines (one per
    mount) that the staging phase otherwise collapses into a single
-   count. Out-of-band env rail, like VM_LAUNCHER_FAST / _SLOT — a
+   count. Out-of-band env rail, like CORRAL_FAST / _SLOT — a
    transient debugging knob, not project policy. *)
-let verbose () = Sys.getenv_opt "VM_LAUNCHER_VERBOSE" = Some "1"
+let verbose () = Sys.getenv_opt "CORRAL_VERBOSE" = Some "1"
 
 (* OCaml's Sys.sig* constants are negative implementation-internal
    numbers (Sys.sigterm = -11, sigkill = -7, ...) — handed back as-is
@@ -157,27 +157,27 @@ let env_with overrides =
       (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) overrides))
 
 let nix_build_runner ?(fast = false) ~slot ~flake ~policy_json () =
-  (* Targets nixosConfigurations.vmLauncher — the guest the
+  (* Targets nixosConfigurations.corral — the guest the
      flake exposes (nix/guest/_guest.nix: drops sudo,
-     reads agent-secrets/, runs vm-egress-proxy, substitutes
+     reads agent-secrets/, runs corral-egress-proxy, substitutes
      policy.guest.{hostname,username}).
-     VM_LAUNCHER_NIXOS_CONFIG overrides for local testing. *)
+     CORRAL_NIXOS_CONFIG overrides for local testing. *)
   let attr =
     Printf.sprintf "%s#nixosConfigurations.%s.config.microvm.declaredRunner"
       flake (Util.nixos_config_attr ())
   in
-  (* VM_LAUNCHER_FAST=1 only when --fast was passed. The guest's
+  (* CORRAL_FAST=1 only when --fast was passed. The guest's
      _guest.nix reads it with builtins.getEnv; absent ↔ "" ↔ default
      (single-threaded, smaller image, slower build). *)
-  (* VM_LAUNCHER_SLOT: the network slot this session holds (see
+  (* CORRAL_SLOT: the network slot this session holds (see
      Session.acquire_slot). The guest derives tap id / MAC / IP /
      gateway / vmcfg-share path from it — same out-of-band getEnv
-     rail as VM_LAUNCHER_FAST. *)
+     rail as CORRAL_FAST. *)
   let env =
     env_with (
-      ("VM_LAUNCHER_POLICY_JSON", policy_json)
-      :: ("VM_LAUNCHER_SLOT", string_of_int slot)
-      :: (if fast then [ "VM_LAUNCHER_FAST", "1" ] else []))
+      ("CORRAL_POLICY_JSON", policy_json)
+      :: ("CORRAL_SLOT", string_of_int slot)
+      :: (if fast then [ "CORRAL_FAST", "1" ] else []))
   in
   let status, out =
     Util.subprocess_capture_stdout
@@ -314,7 +314,7 @@ let run_microvm_run ~on_vm_pid ~session ~runner =
      (--console tty), so stderr carries no user-facing output: route it
      to a per-session cloud-hypervisor.log (same as virtiofsd's logs) to
      keep the boot terminal clean. The file has the full record if a
-     launch fails. VM_LAUNCHER_VERBOSE=1 keeps it inline. *)
+     launch fails. CORRAL_VERBOSE=1 keeps it inline. *)
   let ch_stderr, owned =
     if verbose () then Unix.stderr, false
     else
@@ -470,7 +470,7 @@ let run ?(fast = false) ?(detach = false)
      v0.1.x boot.lock that serialized this window is retired.
 
      The share-source existence check stays AFTER the flip: the vmcfg
-     share's source is /run/vm-launcher/current-session-<slot>/etc,
+     share's source is /run/corral/current-session-<slot>/etc,
      which only exists once set_as_current has run. *)
   Session.set_as_current session;
   List.iter
@@ -500,7 +500,7 @@ let run ?(fast = false) ?(detach = false)
     entries;
   (* One summary line instead of N near-identical "starting virtiofsd"
      lines (a share-heavy project mounts a dozen+, drowning the rest of
-     the launch log). VM_LAUNCHER_VERBOSE=1 restores per-share detail. *)
+     the launch log). CORRAL_VERBOSE=1 restores per-share detail. *)
   let verbose = verbose () in
   let total = List.length entries in
   let ro_count =

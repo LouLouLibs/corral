@@ -1,6 +1,6 @@
-# Egress proxy for the vm-launcher guest.
+# Egress proxy for the corral guest.
 #
-# vm-egress-proxy: drop-in CONNECT semantics on 127.0.0.1:3128, PLUS
+# corral-egress-proxy: drop-in CONNECT semantics on 127.0.0.1:3128, PLUS
 # MITM-terminate-and-inject for hosts that match a `policy.proxyAuth`
 # rule. The injected header value renders from ${NAME} placeholders
 # against the proxy-scoped secret dir — those secrets the agent process
@@ -12,15 +12,15 @@
 #                 the guest's CA bundle accepts the per-VM MITM CA.
 #   2. bootstrap: egressproxy-secret-bootstrap oneshot moves the CA key
 #                 + proxy-secrets/ into egressproxy-owned /run/egressproxy/
-#                 and tmpfs-shadows /etc/vm-launcher/proxy-secrets/ so
+#                 and tmpfs-shadows /etc/corral/proxy-secrets/ so
 #                 the agent can't enumerate filenames.
-#   3. proxy:     vm-egress-proxy runs as egressproxy after
+#   3. proxy:     corral-egress-proxy runs as egressproxy after
 #                 the bootstrap is done.
 #
 # nftables drop-egress-not-owned-by-egressproxy stays the same as the
 # bash flow (the firewall layer is identical regardless of which
 # proxy daemon is on top).
-{ pkgs, lib, config, vmLauncherPkg, policy, ... }:
+{ pkgs, lib, config, corralPkg, policy, ... }:
 let
   # Single source of truth for the proxy's uid. Used both to define the
   # user below AND in the nftables egress rule — the firewall's linchpin
@@ -30,11 +30,11 @@ let
 
   # CONNECT-chaining rules → one `--upstream SUFFIX=HOST:PORT` flag each.
   # Empty by default: the BASE guest is site-agnostic and knows nothing
-  # about any particular tailnet (see options.vmLauncher.egress.upstreams
+  # about any particular tailnet (see options.corral.egress.upstreams
   # below). A site supplies the rules through mkGuest extraModules.
   upstreamFlags =
     map (u: "--upstream ${u.suffix}=${u.proxy}")
-      config.vmLauncher.egress.upstreams;
+      config.corral.egress.upstreams;
 
   # Network posture (launcher-injected; see Policy.egress_mode in the
   # OCaml side and the matching `let` in _guest.nix). This whole module
@@ -68,7 +68,7 @@ in
   # rule already live in that site's host config). A
   # site wires both halves together via mkGuest extraModules:
   #
-  #   vmLauncher.egress.upstreams = [
+  #   corral.egress.upstreams = [
   #     { suffix = ".example.ts.net"; proxy = "10.42.0.1:1055"; }
   #   ];
   #
@@ -76,7 +76,7 @@ in
   # through (policy.egress.hosts — the allowlist); this option only
   # controls HOW a matching suffix is dialed.
   # ---------------------------------------------------------------------
-  options.vmLauncher.egress.upstreams = lib.mkOption {
+  options.corral.egress.upstreams = lib.mkOption {
     type = lib.types.listOf (lib.types.submodule {
       options = {
         suffix = lib.mkOption {
@@ -115,7 +115,7 @@ in
   # Per-VM CA trust at runtime.
   #
   # NixOS's `security.pki.certificateFiles` won't work here — it reads
-  # the CA at BUILD time, but our CA lives at /etc/vm-launcher/proxy-ca.pem
+  # the CA at BUILD time, but our CA lives at /etc/corral/proxy-ca.pem
   # (vmcfg virtiofs share) and is only present per VM session. So we
   # build a runtime bundle: system trust store + per-VM CA → written to
   # /run/vm-ca-bundle.crt at boot. _guest.nix sets SSL_CERT_FILE et al
@@ -123,7 +123,7 @@ in
   systemd.services.vm-cabundle = {
     description = "Compose runtime CA bundle = system trust + per-VM MITM CA";
     wantedBy = [ "multi-user.target" ];
-    before = [ "vm-egress-proxy.service" "vm-launcher-session.service" ];
+    before = [ "corral-egress-proxy.service" "corral-session.service" ];
     after = [ "etc-vm\\x2dlauncher.mount" ];
     requires = [ "etc-vm\\x2dlauncher.mount" ];
     serviceConfig = {
@@ -137,31 +137,31 @@ in
         ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
         >> /run/vm-ca-bundle.crt
       ${pkgs.coreutils}/bin/printf '\n' >> /run/vm-ca-bundle.crt
-      ${pkgs.coreutils}/bin/cat /etc/vm-launcher/proxy-ca.pem \
+      ${pkgs.coreutils}/bin/cat /etc/corral/proxy-ca.pem \
         >> /run/vm-ca-bundle.crt
     '';
   };
 
   # Bootstrap: stage egressproxy-readable copies of the CA key + proxy
   # secrets into /run/egressproxy/, then tmpfs-shadow the host-side
-  # /etc/vm-launcher/proxy-secrets/ so the agent can't enumerate.
+  # /etc/corral/proxy-secrets/ so the agent can't enumerate.
   #
   # Runs as root (mount + chown require it). Order: after vmcfg
   # virtiofs is mounted (where the stage files live), before
-  # vm-egress-proxy starts.
+  # corral-egress-proxy starts.
   systemd.services.egressproxy-secret-bootstrap = {
-    description = "Stage vm-egress-proxy secrets + tmpfs-shadow the agent-visible path";
+    description = "Stage corral-egress-proxy secrets + tmpfs-shadow the agent-visible path";
     wantedBy = [ "multi-user.target" ];
-    # Before vm-launcher-startup-hooks (which runs as the agent user)
-    # AND vm-launcher-session (the interactive shell) — the agent must
-    # never be able to read /etc/vm-launcher/proxy-secrets/ before the
+    # Before corral-startup-hooks (which runs as the agent user)
+    # AND corral-session (the interactive shell) — the agent must
+    # never be able to read /etc/corral/proxy-secrets/ before the
     # tmpfs shadow lands. virtiofs passthrough gives agent and
     # virtiofsd the same effective uid, so mode bits alone can't
     # protect; the ordering does.
     before = [
-      "vm-egress-proxy.service"
-      "vm-launcher-startup-hooks.service"
-      "vm-launcher-session.service"
+      "corral-egress-proxy.service"
+      "corral-startup-hooks.service"
+      "corral-session.service"
     ];
     after = [ "etc-vm\\x2dlauncher.mount" ];
     requires = [ "etc-vm\\x2dlauncher.mount" ];
@@ -177,8 +177,8 @@ in
       # post-mortem doesn't depend on the journal (which the agent
       # user can't read by default). Survives reboot when auth=bind.
       set -x
-      log=/var/lib/vm-launcher-state/bootstrap.log
-      ${pkgs.coreutils}/bin/mkdir -p /var/lib/vm-launcher-state 2>/dev/null || true
+      log=/var/lib/corral-state/bootstrap.log
+      ${pkgs.coreutils}/bin/mkdir -p /var/lib/corral-state 2>/dev/null || true
       exec > >(${pkgs.coreutils}/bin/tee -a "$log") 2>&1
       echo "=== bootstrap @ $(${pkgs.coreutils}/bin/date -Iseconds) ==="
       set -eu
@@ -195,8 +195,8 @@ in
       # dir doesn't exist (i.e. policy has no proxy-scoped secrets;
       # MITM still works for proxyAuth rules whose templates are
       # literal strings with no ''${NAME} references).
-      if [ -d /etc/vm-launcher/proxy-secrets ]; then
-        for f in /etc/vm-launcher/proxy-secrets/*; do
+      if [ -d /etc/corral/proxy-secrets ]; then
+        for f in /etc/corral/proxy-secrets/*; do
           [ -f "$f" ] || continue
           name="$(${pkgs.coreutils}/bin/basename "$f")"
           ${pkgs.coreutils}/bin/install -o egressproxy -g egressproxy -m 0600 \
@@ -213,18 +213,18 @@ in
       # tmpfs uid=/gid= mount options require NUMERIC ids (kernel doesn't
       # resolve names); chown after the mount instead. Guard with
       # mountpoint -q so a unit restart doesn't stack mounts.
-      if [ -d /etc/vm-launcher/proxy-secrets ] && \
-         ! ${pkgs.util-linux}/bin/mountpoint -q /etc/vm-launcher/proxy-secrets; then
+      if [ -d /etc/corral/proxy-secrets ] && \
+         ! ${pkgs.util-linux}/bin/mountpoint -q /etc/corral/proxy-secrets; then
         ${pkgs.util-linux}/bin/mount -t tmpfs \
           -o size=64k,mode=0700,nosuid,nodev \
-          tmpfs /etc/vm-launcher/proxy-secrets
-        ${pkgs.coreutils}/bin/chown egressproxy:egressproxy /etc/vm-launcher/proxy-secrets
+          tmpfs /etc/corral/proxy-secrets
+        ${pkgs.coreutils}/bin/chown egressproxy:egressproxy /etc/corral/proxy-secrets
       fi
     '';
   };
 
-  systemd.services.vm-egress-proxy = {
-    description = "vm-launcher egress allowlist proxy (MITM-capable)";
+  systemd.services.corral-egress-proxy = {
+    description = "corral egress allowlist proxy (MITM-capable)";
     wantedBy = [ "multi-user.target" ];
     after = [
       "network.target"
@@ -238,7 +238,7 @@ in
     serviceConfig = {
       User = "egressproxy";
       Group = "egressproxy";
-      # vm-egress-proxy doesn't fork — Type=simple is correct.
+      # corral-egress-proxy doesn't fork — Type=simple is correct.
       Type = "simple";
       # The proxy reads:
       #   --egress-hosts:       allowlist file (kept from bash flow)
@@ -249,27 +249,27 @@ in
       # The `--upstream` rules (if any) chain CONNECT through an upstream
       # HTTP proxy for matching suffixes — e.g. the host's tailscaled
       # outbound proxy for a tailnet domain. Site-supplied via
-      # vmLauncher.egress.upstreams; empty on the base guest.
+      # corral.egress.upstreams; empty on the base guest.
       ExecStart = lib.concatStringsSep " " ([
-        "${vmLauncherPkg}/bin/vm-egress-proxy"
+        "${corralPkg}/bin/corral-egress-proxy"
         "--listen 127.0.0.1"
         "--port 3128"
-        "--egress-hosts /etc/vm-launcher/egress-hosts"
+        "--egress-hosts /etc/corral/egress-hosts"
       ] ++ upstreamFlags ++ [
-        "--proxy-ca-cert /etc/vm-launcher/proxy-ca.pem"
+        "--proxy-ca-cert /etc/corral/proxy-ca.pem"
         # CA key lives alongside proxy-scoped secrets — the bootstrap
-        # copies everything from /etc/vm-launcher/proxy-secrets/* into
-        # /run/egressproxy/secrets/. vm-egress-proxy's --secret-dir iteration
+        # copies everything from /etc/corral/proxy-secrets/* into
+        # /run/egressproxy/secrets/. corral-egress-proxy's --secret-dir iteration
         # skips it (filename isn't a valid POSIX env var name).
         "--proxy-ca-key /run/egressproxy/secrets/proxy-ca-key.pem"
-        "--proxy-auth-config /etc/vm-launcher/proxy-auth.conf"
+        "--proxy-auth-config /etc/corral/proxy-auth.conf"
         "--secret-dir /run/egressproxy/secrets"
       ]);
       Restart = "on-failure";
       # Readiness probe: Type=simple marks the unit "active" as soon as
       # the process is forked, not when it's bound to its listening
-      # socket. Anything that After=vm-egress-proxy.service would then
-      # race the actual bind() — we saw vm-launcher-startup-hooks fail
+      # socket. Anything that After=corral-egress-proxy.service would then
+      # race the actual bind() — we saw corral-startup-hooks fail
       # with "Could not connect to server" on fast guest boots. Probe
       # the TCP socket directly via bash's /dev/tcp pseudo-device: the
       # redirect succeeds iff the kernel TCP connect succeeds, which
@@ -278,7 +278,7 @@ in
       # seconds; if the proxy never binds, the unit fails and
       # dependents bail loudly instead of going dark.
       ExecStartPost = "${pkgs.bash}/bin/bash -c 'for i in $(seq 1 30); do (exec 3<>/dev/tcp/127.0.0.1/3128) 2>/dev/null && exit 0; sleep 0.5; done; exit 1'";
-      # vm-egress-proxy doesn't need any extra capabilities and shouldn't
+      # corral-egress-proxy doesn't need any extra capabilities and shouldn't
       # have any — it's the most-attacked process in the guest.
       NoNewPrivileges = true;
       ProtectSystem = "strict";

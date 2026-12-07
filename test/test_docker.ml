@@ -1,7 +1,7 @@
 (* Docker backend (#24): the argv lists and the policy section. Pure:
    nothing here runs docker or podman. *)
 
-open Vm_launcher_lib
+open Corral_lib
 
 let read_file path =
   let ic = open_in path in
@@ -29,7 +29,7 @@ let policy ?(mode = Policy.Allowlist) () =
 
 let opts ?(runtime = Docker.Podman) ?(as_root = true) ?(limits = true) () : Docker.opts =
   { runtime; runtime_args = [ "--root"; "/local/c" ]; image = "tools:latest";
-    state_dir = "/state/myproject"; name = "vml-myhost"; project = "/data/myproject";
+    state_dir = "/state/myproject"; name = "corral-myhost"; project = "/data/myproject";
     as_root; uid = 1000; gid = 100; limits; extra_binds = [] }
 
 let test_cage_fenced () =
@@ -41,19 +41,19 @@ let test_cage_fenced () =
   check "read-only root" (List.mem "--read-only" a);
   check "rootless podman: root + IS_SANDBOX" (sublist [ "-e"; "IS_SANDBOX=1" ] a && not (List.mem "--user" a));
   check "home bound" (sublist [ "-v"; "/state/myproject/docker/home:/home/alice-vm" ] a);
-  check "etc bound ro" (sublist [ "-v"; "/state/myproject/docker/etc:/etc/vm-launcher:ro" ] a);
+  check "etc bound ro" (sublist [ "-v"; "/state/myproject/docker/etc:/etc/corral:ro" ] a);
   check "project at /work" (sublist [ "-v"; "/data/myproject:/work" ] a);
   check "limits" (sublist [ "--cpus" ] a && sublist [ "--memory" ] a);
-  check "init.sh last" (sublist [ "tools:latest"; "/bin/bash"; "/etc/vm-launcher/init.sh" ] a);
+  check "init.sh last" (sublist [ "tools:latest"; "/bin/bash"; "/etc/corral/init.sh" ] a);
   let px = Docker.proxy_argv p o in
-  check "proxy: host network" (sublist [ "--name"; "vml-myhost-proxy"; "--network"; "host" ] px);
-  check "proxy: listens on the shared socket" (sublist [ "--listen"; "unix:/run/vm-launcher/egress.sock" ] px);
-  check "proxy: run dir shared" (sublist [ "-v"; "/state/myproject/docker/run:/run/vm-launcher" ] px);
+  check "proxy: host network" (sublist [ "--name"; "corral-myhost-proxy"; "--network"; "host" ] px);
+  check "proxy: listens on the shared socket" (sublist [ "--listen"; "unix:/run/corral/egress.sock" ] px);
+  check "proxy: run dir shared" (sublist [ "-v"; "/state/myproject/docker/run:/run/corral" ] px);
   check "proxy: key from /proxy" (sublist [ "--proxy-ca-key"; "/proxy/proxy-ca-key.pem" ] px);
   check "proxy: proxy dir ro" (sublist [ "-v"; "/state/myproject/docker/proxy:/proxy:ro" ] px);
   check "cage: no proxy dir, no key overlay"
     (not (List.exists (fun x -> x = "/state/myproject/docker/proxy:/proxy:ro") a)
-     && not (List.exists (fun x -> x = "/dev/null:/etc/vm-launcher/proxy-ca-key.pem:ro") a))
+     && not (List.exists (fun x -> x = "/dev/null:/etc/corral/proxy-ca-key.pem:ro") a))
 
 let test_cage_docker_host_user () =
   let p = policy () and o = opts ~runtime:Docker.Docker ~as_root:false ~limits:false () in
@@ -78,14 +78,14 @@ let test_unfenced_airgap () =
     let rec go i = i + n <= h && (String.sub hay i n = needle || go (i + 1)) in
     go 0
   in
-  check "airgap: no proxy in the script" (not (contains "vm-egress-proxy" sc));
-  check "fenced: proxy in the script" (contains "vm-egress-proxy" (Docker.script (policy ()) (opts ())))
+  check "airgap: no proxy in the script" (not (contains "corral-egress-proxy" sc));
+  check "fenced: proxy in the script" (contains "corral-egress-proxy" (Docker.script (policy ()) (opts ())))
 
 let test_shell_down () =
   let o = opts () in
   check "shell" (sublist [ "exec"; "-it" ] (Docker.shell_argv ~tty:true o)
-                 && sublist [ "-w"; "/work"; "vml-myhost"; "/bin/bash"; "-l" ] (Docker.shell_argv ~tty:true o));
-  check "down removes both" (sublist [ "rm"; "-f"; "vml-myhost"; "vml-myhost-proxy" ] (Docker.down_argv o))
+                 && sublist [ "-w"; "/work"; "corral-myhost"; "/bin/bash"; "-l" ] (Docker.shell_argv ~tty:true o));
+  check "down removes both" (sublist [ "rm"; "-f"; "corral-myhost"; "corral-myhost-proxy" ] (Docker.down_argv o))
 
 let test_policy_section () =
   let base = Yojson.Safe.from_string (read_file "fixtures/vm-testing.json") in

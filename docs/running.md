@@ -3,11 +3,11 @@
 ## Launch, attach, leave, stop
 
 ```bash
-vm-launcher                   # on a terminal: boot detached, then attach you
-vm-launcher --detach          # boot, print how to reach it, return
-vm-launcher attach [ID]       # a shell in a running VM, from any terminal
-vm-launcher down [ID]         # power it off and release its slot
-vm-launcher --console         # old mode: this terminal IS the VM console
+corral                   # on a terminal: boot detached, then attach you
+corral --detach          # boot, print how to reach it, return
+corral attach [ID]       # a shell in a running VM, from any terminal
+corral down [ID]         # power it off and release its slot
+corral --console         # old mode: this terminal IS the VM console
 ```
 
 A plain launch on a terminal is `--detach` followed by `attach`. The launcher
@@ -15,9 +15,9 @@ waits for the guest's sshd, opens a shell here, and when you log out
 (`Ctrl-D`) the VM keeps running:
 
 ```
-vm-launcher: left VM <id> running (slot <n>)
-vm-launcher:   reattach: vm-launcher attach <id>
-vm-launcher:   stop:     vm-launcher down <id>
+corral: left VM <id> running (slot <n>)
+corral:   reattach: corral attach <id>
+corral:   stop:     corral down <id>
 ```
 
 `attach` prints the same note when its shell exits. Every `attach` is an
@@ -33,7 +33,7 @@ guessed at.
 
 | Launched with | Owned by | `Ctrl-D` | Stopped by |
 |---|---|---|---|
-| `vm-launcher` (terminal) | nobody (detached) | leaves it running | `down` |
+| `corral` (terminal) | nobody (detached) | leaves it running | `down` |
 | `--detach` | nobody (detached) | n/a | `down` |
 | `--console` | the launching terminal | **powers it off** | logging out of the console, or `Ctrl-C` |
 | any launch without a terminal (scripts, CI) | the launcher process | n/a | stopping the launcher |
@@ -51,14 +51,14 @@ trust-on-first-use prompt. Both die with the session.
 Each session owns a **network slot**: a host tap `vm-tap<i>` with its own
 subnet (`10.42.<i>.0/24`), MAC, and `current-session-<i>` link. The host's
 tap devices *are* the capacity (e.g. 4). A per-slot lock under
-`/run/vm-launcher/` is released by the kernel on any exit, crashes included.
+`/run/corral/` is released by the kernel on any exit, crashes included.
 Concurrent VMs share no network identity.
 
 When every slot is busy, a launch **queues**:
 
 ```
-vm-launcher: queued — all 4 network slots are busy (projA (pid N), …).
-vm-launcher: this session starts automatically when a slot frees. Ctrl-C to cancel.
+corral: queued — all 4 network slots are busy (projA (pid N), …).
+corral: this session starts automatically when a slot frees. Ctrl-C to cancel.
 ```
 
 `--show` takes no slot and works anytime.
@@ -66,8 +66,8 @@ vm-launcher: this session starts automatically when a slot frees. Ctrl-C to canc
 ## Listing sessions: `ls`
 
 ```bash
-vm-launcher ls            # live + stale sessions, plus the newest exited
-vm-launcher ls --all      # every recorded session
+corral ls            # live + stale sessions, plus the newest exited
+corral ls --all      # every recorded session
 ```
 
 | Column | Meaning |
@@ -107,13 +107,13 @@ shows **booting** until it answers.
 ## Cleaning up: `clean`
 
 ```bash
-vm-launcher clean <id> [<id> …]   # specific sessions
-vm-launcher clean --exited        # everything not running
+corral clean <id> [<id> …]   # specific sessions
+corral clean --exited        # everything not running
 ```
 
 Per session, `clean` removes the registry entry, the per-project
 `<stateDir>/sessions/<id>` link and, for stale sessions, the leftover
-`/run/vm-launcher/session-<pid>/` dir and any orphaned `virtiofsd` (each pid
+`/run/corral/session-<pid>/` dir and any orphaned `virtiofsd` (each pid
 verified via `/proc/<pid>/cmdline` before it's signalled). Running sessions
 are refused. The guest image in `/nix/store` is left to `nix store gc`.
 
@@ -121,6 +121,6 @@ are refused. The guest image in `/nix/store` is left to `nix store gc`.
 
 | Path | What |
 |---|---|
-| `/run/vm-launcher/session-<pid>/` | per-session staging: `etc/` the guest reads, ssh keys, virtiofsd sockets |
+| `/run/corral/session-<pid>/` | per-session staging: `etc/` the guest reads, ssh keys, virtiofsd sockets |
 | `~/.local/state/microvm/<project>/` | per-project state: agent history, todos, logins, `startup.log`, `bootstrap.log` |
 | `~/.local/state/microvm/sessions/<id>/manifest.json` | what built each session: resolved policy, flake rev, launcher path |

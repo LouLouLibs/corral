@@ -1,29 +1,29 @@
-# NixOS guest config for the vm-launcher microVM tier.
+# NixOS guest config for the corral microVM tier.
 #
-# Imported by flake.nixosConfigurations.vmLauncher in default.nix.
+# Imported by flake.nixosConfigurations.corral in default.nix.
 # Architectural invariants:
-#   - imports ./_proxy.nix (the vm-egress-proxy module) — same dir.
+#   - imports ./_proxy.nix (the corral-egress-proxy module) — same dir.
 #   - the agent user has NO wheel membership and there's no sudoers
 #     entry. Without this, `sudo cat /run/egressproxy/secrets/*`
 #     defeats the proxy-only secret model.
 #   - environment.loginShellInit reads agent-scoped secrets from
-#     /etc/vm-launcher/agent-secrets/ (Stage.secrets writes Agent_env
+#     /etc/corral/agent-secrets/ (Stage.secrets writes Agent_env
 #     entries there).
 #
-# Reads the per-session policy from VM_LAUNCHER_POLICY_JSON (the launcher
+# Reads the per-session policy from CORRAL_POLICY_JSON (the launcher
 # exports that env var before running `nix build`). No IFD: the only
 # ${} interpolation is fromJSON of an absolute path the launcher wrote.
 #
 # Leading `_` keeps import-tree from picking this up as a host-side
 # flake-parts module.
-{ pkgs, lib, modulesPath, microvm, vmLauncherPkg, ... }:
+{ pkgs, lib, modulesPath, microvm, corralPkg, ... }:
 let
-  policyEnv = builtins.getEnv "VM_LAUNCHER_POLICY_JSON";
+  policyEnv = builtins.getEnv "CORRAL_POLICY_JSON";
   # Eval-only fallback so `nix flake check` / `nix flake show` can evaluate the
-  # vmLauncher nixosConfiguration in a clean shell (no env var). It is a minimal
+  # corral nixosConfiguration in a clean shell (no env var). It is a minimal
   # but complete policy: every field the guest reads, with inert defaults
   # (ephemeral auth, no tools, no shares). The launcher ALWAYS exports
-  # VM_LAUNCHER_POLICY_JSON before building, so a real session never uses this —
+  # CORRAL_POLICY_JSON before building, so a real session never uses this —
   # it exists purely to keep the output evaluable instead of throwing.
   evalOnlyPolicy = {
     tools = []; inputs = []; shares = []; loginMessage = "";
@@ -78,7 +78,7 @@ let
   # Per-agent paths. The state namespace keeps two agents from colliding:
   # claude and codex BOTH keep a history.jsonl, and the launcher migrates
   # any pre-namespacing flat layout into <state>/<name>/ at boot.
-  agentStateNs = a: "/var/lib/vm-launcher-state/${a.name}";
+  agentStateNs = a: "/var/lib/corral-state/${a.name}";
   agentHomeDir = a: "${guestHome}/${a.configDir}";
   agentRunName = a: "${a.name}-run";
   # agent.syncFiles (symlinks mode only; `or []` for an older launcher's
@@ -91,7 +91,7 @@ let
   # Staged VM context for this agent (Stage.instructions writes one per
   # agent, namespaced so two agents of the same preset can't collide).
   agentStagedInstructions = a:
-    "/etc/vm-launcher/instructions/${a.name}/${a.instructionsFile}";
+    "/etc/corral/instructions/${a.name}/${a.instructionsFile}";
 
   # systemd .mount unit name for the RO config bind, derived from
   # agent.configGuest. Mirror systemd's path escaping: strip the leading
@@ -197,34 +197,34 @@ let
       SSL_CERT_FILE       = "/run/vm-ca-bundle.crt";
       CURL_CA_BUNDLE      = "/run/vm-ca-bundle.crt";
       REQUESTS_CA_BUNDLE  = "/run/vm-ca-bundle.crt";
-      NODE_EXTRA_CA_CERTS = "/etc/vm-launcher/proxy-ca.pem";
+      NODE_EXTRA_CA_CERTS = "/etc/corral/proxy-ca.pem";
     } else {
       SSL_CERT_FILE      = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
       CURL_CA_BUNDLE     = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
       REQUESTS_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     };
 
-  # `vm-launcher --fast` exports VM_LAUNCHER_FAST=1; the guest-side
+  # `corral --fast` exports CORRAL_FAST=1; the guest-side
   # reads it here and strips the single-threaded mkfs.erofs flags
   # (-Efragments, -Ededupe) from microvm.storeDiskErofsFlags below.
   # Out-of-band channel by design: --fast is a transient dev-iteration
   # knob, not a per-project policy field, so it stays out of the
   # contract. Empty / absent / anything-but-"1" ⇒ false ⇒ default
   # (single-threaded, smaller image).
-  fast = builtins.getEnv "VM_LAUNCHER_FAST" == "1";
+  fast = builtins.getEnv "CORRAL_FAST" == "1";
 
   # Network slot (per-session networking). The launcher
-  # allocates a free slot (a per-slot lockf under /run/vm-launcher) and
-  # exports VM_LAUNCHER_SLOT before the closure build; everything
+  # allocates a free slot (a per-slot lockf under /run/corral) and
+  # exports CORRAL_SLOT before the closure build; everything
   # identity-shaped derives from it: tap id, MAC, guest IP, gateway,
   # and the per-slot current-session symlink the vmcfg share resolves
-  # through. Same out-of-band getEnv rail as VM_LAUNCHER_FAST — the
+  # through. Same out-of-band getEnv rail as CORRAL_FAST — the
   # slot is launch-time infrastructure, not project policy. Empty /
   # absent ⇒ "0", which reproduces the original single-identity layout
   # (vm-tap0 / 02:00:00:42:00:02 / 10.42.0.2), so an old launcher
   # against this config still works.
   slot =
-    let raw = builtins.getEnv "VM_LAUNCHER_SLOT";
+    let raw = builtins.getEnv "CORRAL_SLOT";
     in if raw == "" then "0" else raw;
   slotTap = "vm-tap${slot}";
   slotMac = "02:00:00:42:0${slot}:02";
@@ -297,7 +297,7 @@ let
     VM_AGENTS_EOF
   '';
 
-  # sshd for `vm-launcher attach`. Independent shells, as many as
+  # sshd for `corral attach`. Independent shells, as many as
   # you open, instead of one console welded to the launching terminal.
   sshEnabled = policy.session.ssh or false;
 
@@ -388,15 +388,15 @@ let
   '';
 
   # Resolved path of the collected startup-hooks log. Single source of
-  # truth shared by the vm-launcher-startup-hooks unit (which writes it)
+  # truth shared by the corral-startup-hooks unit (which writes it)
   # and the login MOTD (which points the operator/agent at it): policy
   # override > persistent (bind + stateDir != "") > /tmp fallback.
   startupLogFile =
     if policy.startup.logFile != ""
     then policy.startup.logFile
     else if policy.auth == "bind" && policy.stateDir != ""
-    then "/var/lib/vm-launcher-state/startup.log"
-    else "/tmp/vm-launcher-startup.log";
+    then "/var/lib/corral-state/startup.log"
+    else "/tmp/corral-startup.log";
 
   # Guest identity. The launcher's Resolver.resolve_guest always fills
   # policy.guest.{hostname,username} before the JSON reaches here, so
@@ -406,11 +406,11 @@ let
   guestUser =
     if policy.guest.username != ""
     then policy.guest.username
-    else "vmlauncher";
+    else "corral";
   guestHostName =
     if policy.guest.hostname != ""
     then policy.guest.hostname
-    else "vmlauncher";
+    else "corral";
   guestHome = "/home/${guestUser}";
 
   # User-facing console wiring. See policy.contract.console for the
@@ -502,7 +502,7 @@ let
     tag = "vmstate";
     proto = "virtiofs";
     source = policy.stateDir;
-    mountPoint = "/var/lib/vm-launcher-state";
+    mountPoint = "/var/lib/corral-state";
     readOnly = false;
     securityModel = "passthrough";
   }];
@@ -526,12 +526,12 @@ let
       securityModel = "passthrough";
     }) (builtins.filter (a: a.taskDir != "") agents));
 
-  # /etc/vm-launcher host-side dir (carries egress-hosts allowlist) bridged in.
+  # /etc/corral host-side dir (carries egress-hosts allowlist) bridged in.
   vmcfgShare = [{
     tag = "vmcfg";
     proto = "virtiofs";
-    source = "/run/vm-launcher/current-session-${slot}/etc";
-    mountPoint = "/etc/vm-launcher";
+    source = "/run/corral/current-session-${slot}/etc";
+    mountPoint = "/etc/corral";
     readOnly = true;
     securityModel = "passthrough";
   }];
@@ -594,7 +594,7 @@ in {
   nixpkgs.config.allowUnfree = true;
 
   # Surface per-project agent-scoped secrets bridged in via vmcfg as env
-  # vars. Each file under /etc/vm-launcher/agent-secrets/ is named after an
+  # vars. Each file under /etc/corral/agent-secrets/ is named after an
   # env var (e.g. GH_TOKEN) and contains the secret. NixOS's /etc/profile
   # does NOT source /etc/profile.d/, so we use environment.loginShellInit
   # which gets baked into /etc/profile directly — sourced by every login
@@ -608,12 +608,12 @@ in {
   # `policy.env` resolves to the env value (Stage.env_vars and
   # Policy.t both document this winner-takes-key contract).
   #
-  # Proxy-scoped secrets live under /etc/vm-launcher/proxy-secrets/ and are
+  # Proxy-scoped secrets live under /etc/corral/proxy-secrets/ and are
   # picked up by the egressproxy-secret-bootstrap oneshot in _proxy.nix —
   # those NEVER get exported as env vars (the agent can't read them).
   environment.loginShellInit = ''
-    if [ -d /etc/vm-launcher/agent-secrets ]; then
-      for _vm_f in /etc/vm-launcher/agent-secrets/*; do
+    if [ -d /etc/corral/agent-secrets ]; then
+      for _vm_f in /etc/corral/agent-secrets/*; do
         [ -f "$_vm_f" ] || continue
         _vm_name="$(basename "$_vm_f")"
         _vm_val="$(cat "$_vm_f")"
@@ -621,11 +621,11 @@ in {
       done
       unset _vm_f _vm_name _vm_val
     fi
-    if [ -f /etc/vm-launcher/env-vars ]; then
-      . /etc/vm-launcher/env-vars
+    if [ -f /etc/corral/env-vars ]; then
+      . /etc/corral/env-vars
     fi
 
-    # NixOS's sshd prints the MOTD on every `vm-launcher attach`, and
+    # NixOS's sshd prints the MOTD on every `corral attach`, and
     # that MOTD's footer talks about the CONSOLE. Correct it here for
     # anyone who arrived over ssh: Ctrl-D ends this shell and nothing
     # else, but whatever they started dies with the connection unless it
@@ -639,7 +639,7 @@ in {
     # so several agents can be interactive at once.
     #
     # NOT exec'd, deliberately. exec would tie the login shell's lifetime
-    # to tmux, and since vm-launcher-session powers the VM off when that
+    # to tmux, and since corral-session powers the VM off when that
     # shell exits, a plain detach (C-b d) would kill the VM with the
     # agents still running in it. Returning here instead leaves the
     # session alive and reattachable.
@@ -648,7 +648,7 @@ in {
     # mirror one screen — the opposite of why you attached. Run
     # `vm-attach` by hand when you do want the shared session.
     if [ -t 0 ] && [ -z "''${TMUX:-}" ] && [ -z "''${SSH_CONNECTION:-}" ] \
-       && [ -z "''${VM_LAUNCHER_NO_TMUX:-}" ]; then
+       && [ -z "''${CORRAL_NO_TMUX:-}" ]; then
       vm-session || true
       printf '\n  detached from the tmux session — it is still running.\n'
       printf '  vm-attach   to go back\n'
@@ -887,7 +887,7 @@ in {
   #     statusline, agents, plugins, credentials) point into the RO config
   #     bind; the writable subset (agent.stateDirs/stateFiles, and the
   #     homeStateFiles siblings) points into this agent's namespace under
-  #     /var/lib/vm-launcher-state.
+  #     /var/lib/corral-state.
   #
   #   'writable' (codex): the dir IS the agent's state namespace (a
   #     symlink to it), with agent.seedFiles copied in from the RO bind.
@@ -903,11 +903,11 @@ in {
     description =
       "Build each agent's config dir from its RO bind + the RW state dir";
     wantedBy = [ "multi-user.target" ];
-    # sshd too, not just the console: when headless, `vm-launcher attach`
+    # sshd too, not just the console: when headless, `corral attach`
     # is the only way in, and landing in a shell before ~/.claude and
     # ~/.config/codex exist is exactly the confusion this ordering
     # prevents on the console path.
-    before = [ "vm-launcher-session.service" ]
+    before = [ "corral-session.service" ]
       ++ lib.optional sshEnabled "sshd.service";
     # Wait for every agent's config mount plus the state mount. systemd
     # escapes '-' as \x2d in unit names.
@@ -1080,7 +1080,7 @@ in {
     requires = [ "agent-home-init.service" ];
     after = [ "agent-home-init.service" ];
     conflicts = [ "shutdown.target" ];
-    before = [ "vm-launcher-session.service" "vm-launcher-startup-hooks.service"
+    before = [ "corral-session.service" "corral-startup-hooks.service"
                "shutdown.target" ]
       ++ lib.optional sshEnabled "sshd.service";
     pathConfig.PathChanged = lib.concatMap (a:
@@ -1121,9 +1121,9 @@ in {
   #                      starts. Best for debugging — a broken
   #                      provisioning step shouldn't lock the user out.
   #   "block":          exit non-zero, which fails this unit, which
-  #                      blocks vm-launcher-session.service. Strict
+  #                      blocks corral-session.service. Strict
   #                      precondition path.
-  systemd.services.vm-launcher-startup-hooks =
+  systemd.services.corral-startup-hooks =
     lib.mkIf (policy.startup.commands != []) (
       let
         # Log file resolution is hoisted to `startupLogFile` (top-level
@@ -1170,15 +1170,15 @@ in {
         wantedBy = [ "multi-user.target" ];
         # Same reasoning as agent-home-init: with ssh as the way in,
         # provisioning must finish before a shell can be opened.
-        before = [ "vm-launcher-session.service" ]
+        before = [ "corral-session.service" ]
           ++ lib.optional sshEnabled "sshd.service";
         # Requires:
         # - agent-home-init: ~/<configDir> must be populated before the
         #   commands try to use it.
         # - egressproxy-secret-bootstrap: the tmpfs shadow over
-        #   /etc/vm-launcher/proxy-secrets/ must be in place before
+        #   /etc/corral/proxy-secrets/ must be in place before
         #   we run anything as the agent — otherwise a startup
-        #   command could `cat /etc/vm-launcher/proxy-secrets/*` and
+        #   command could `cat /etc/corral/proxy-secrets/*` and
         #   exfiltrate proxy-scoped secrets.
         # - vm-cabundle: /run/vm-ca-bundle.crt (the file
         #   SSL_CERT_FILE / CURL_CA_BUNDLE / REQUESTS_CA_BUNDLE point
@@ -1190,10 +1190,10 @@ in {
         # populates ~/<configDir> from the RO config share into a RW state
         # dir; ephemeral auth has nothing to bind). Listing it
         # unconditionally in `requires` causes systemd to skip
-        # vm-launcher-startup-hooks with "unit not loaded" when auth =
+        # corral-startup-hooks with "unit not loaded" when auth =
         # "ephemeral", which silently drops the policy's startup
         # commands. Gate by auth.
-        # vm-egress-proxy.service is required + after-ordered so the
+        # corral-egress-proxy.service is required + after-ordered so the
         # proxy is actually accepting connections on :3128 before any
         # startup command runs. The proxy's ExecStartPost probes its
         # own bind() — once the unit reaches "active", connections
@@ -1208,14 +1208,14 @@ in {
           ++ lib.optionals fenced [
             "egressproxy-secret-bootstrap.service"
             "vm-cabundle.service"
-            "vm-egress-proxy.service"
+            "corral-egress-proxy.service"
           ];
         after =
           (lib.optional (policy.auth == "bind") "agent-home-init.service")
           ++ lib.optionals fenced [
             "egressproxy-secret-bootstrap.service"
             "vm-cabundle.service"
-            "vm-egress-proxy.service"
+            "corral-egress-proxy.service"
           ];
         environment = { HOME = guestHome; } // proxyEnv // caEnv;
         # Make the boot-phase manifest reachable from startup commands.
@@ -1265,7 +1265,7 @@ in {
           # would be empty inside the user's commands). File is staged
           # by Stage.env_vars on the host; absent + harmless when
           # policy.env is empty.
-          [ -f /etc/vm-launcher/env-vars ] && . /etc/vm-launcher/env-vars
+          [ -f /etc/corral/env-vars ] && . /etc/corral/env-vars
 
           # escapeShellArg quotes the value for safe shell use even
           # if logFile contains apostrophes / spaces / special chars
@@ -1274,13 +1274,13 @@ in {
           ${pkgs.coreutils}/bin/mkdir -p "$(${pkgs.coreutils}/bin/dirname "$log")"
           ${pkgs.coreutils}/bin/touch "$log"
 
-          printf '\n=== vm-launcher-startup-hooks @ %s ===\n' \
+          printf '\n=== corral-startup-hooks @ %s ===\n' \
             "$(${pkgs.coreutils}/bin/date -u +%FT%TZ)" >> "$log"
 
           ${lib.concatStringsSep "\n"
             (lib.imap0 renderCmd policy.startup.commands)}
 
-          printf '=== vm-launcher-startup-hooks done ===\n' >> "$log"
+          printf '=== corral-startup-hooks done ===\n' >> "$log"
         '';
       });
 
@@ -1309,7 +1309,7 @@ in {
     '')
     # Egress posture indicator for the statusline (☁ ◉/○/✈/⚠). On the guest
     # PATH so the (host-bound) statusline resolves it here; a no-op off-VM.
-    (import ./vm-egress-status.nix { inherit pkgs; })
+    (import ./corral-egress-status.nix { inherit pkgs; })
   ] ++ lib.optionals (multiplexed || sshEnabled) [
     # Shipped whenever there is a way in: an ssh session that drops takes
     # its agent with it, so `tmux` by hand is the persistence story even
@@ -1337,10 +1337,10 @@ in {
       flagsStr = lib.concatStringsSep " " agent.flags;
       # The staged etc dir is bridged in from the host at this path; the
       # `current-session-<slot>` symlink is the operator-facing handle.
-      hostJson = "/run/vm-launcher/current-session-${slot}/etc/microvm-loaded.json";
+      hostJson = "/run/corral/current-session-${slot}/etc/microvm-loaded.json";
       start =
         [ ""
-          (motdHead "┌" a.bcyan "vm-launcher")
+          (motdHead "┌" a.bcyan "corral")
           "${gbar a.bcyan}  ${a.dim}you are inside the microVM${a.reset}"
           ""
           (motdHead "┌" a.cyan "START")
@@ -1359,9 +1359,9 @@ in {
           [ ""
             (motdHead "┌" a.green "NETWORK")
             "${gbar a.green}  ${a.green}🛡️ fenced${a.reset}  ${a.dim}— egress via the in-guest MITM proxy, allowlist only${a.reset}"
-            "${gbar a.green}  ${a.green}❯${a.reset} cat /etc/vm-launcher/egress-hosts   ${a.gray}# the allowlist${a.reset}"
+            "${gbar a.green}  ${a.green}❯${a.reset} cat /etc/corral/egress-hosts   ${a.gray}# the allowlist${a.reset}"
             "${gbar a.green}  ${a.green}❯${a.reset} ls /work   ${a.gray}# the project share${a.reset}"
-            "${gbar a.green}  ${a.green}❯${a.reset} systemctl status vm-egress-proxy   ${a.gray}# the proxy${a.reset}"
+            "${gbar a.green}  ${a.green}❯${a.reset} systemctl status corral-egress-proxy   ${a.gray}# the proxy${a.reset}"
             "${gbar a.green}  ${a.green}❯${a.reset} curl -v --max-time 5 https://api.anthropic.com/   ${a.gray}# smoke-test the proxy${a.reset}"
           ]
         else if egressMode == "unfenced" || egressMode == "noblock" then
@@ -1382,7 +1382,7 @@ in {
         [ ""
           (motdHead "┌" a.cyan "CONFIG")
           "${gbar a.cyan}  ${a.dim}this session's fully-resolved options (reflects --egress etc.)${a.reset}"
-          "${gbar a.cyan}  ${a.dim}in guest${a.reset}  ${a.cyan}cat /etc/vm-launcher/microvm-loaded.json${a.reset}"
+          "${gbar a.cyan}  ${a.dim}in guest${a.reset}  ${a.cyan}cat /etc/corral/microvm-loaded.json${a.reset}"
           "${gbar a.cyan}  ${a.dim}on host ${a.reset}  ${a.cyan}cat ${hostJson}${a.reset}"
         ];
       # STARTUP: only rendered when the policy defines run-on-boot hooks.
@@ -1400,7 +1400,7 @@ in {
                 "${gbar a.yellow}  ${a.yellow}[${toString (i + 1)}/${toString startupTotal}]${a.reset} ${a.bold}${entry.command}${a.reset}")
               policy.startup.commands
          ++ [ "${gbar a.yellow}  ${a.dim}log    ${a.reset}  ${a.yellow}cat ${startupLogFile}${a.reset}"
-              "${gbar a.yellow}  ${a.dim}journal${a.reset}  ${a.yellow}journalctl -u vm-launcher-startup-hooks${a.reset}"
+              "${gbar a.yellow}  ${a.dim}journal${a.reset}  ${a.yellow}journalctl -u corral-startup-hooks${a.reset}"
             ]);
       project = lib.optionals (policy.loginMessage != "")
         [ ""
@@ -1418,7 +1418,7 @@ in {
         [ (motdFoot a.gray) ]
         ++ (if headless then
               [ "${a.dim}This VM is ${a.reset}${a.bold}detached${a.reset}${a.dim} — nothing in here powers it off.${a.reset}"
-                "${a.dim}Leaving a shell just leaves the shell. Stop it from the host:${a.reset} ${a.bold}vm-launcher down${a.reset}"
+                "${a.dim}Leaving a shell just leaves the shell. Stop it from the host:${a.reset} ${a.bold}corral down${a.reset}"
               ]
             else
               [ "${a.byellow}▲${a.reset} ${a.dim}Ctrl-D or `logout` at ${a.reset}${a.bold}this console${a.reset}${a.dim} powers the VM OFF — everything running in it dies.${a.reset}"
@@ -1428,28 +1428,28 @@ in {
   # Drop the user into a bash login shell on the user-facing console
   # (hvc0 or ttyS0 per policy.console). `agent-run` runs the agent with
   # the right flags when they're ready.
-  systemd.services.vm-launcher-session = {
+  systemd.services.corral-session = {
     # Headless (booted with --detach): nothing is listening on the other
     # end of the console, so no login session — and, critically, no
     # ExecStopPost=poweroff that a stray shell exit could trigger. The VM
-    # then lives until `vm-launcher down`.
+    # then lives until `corral down`.
     enable = !headless;
-    description = "vm-launcher interactive shell on /dev/${consoleTty}";
+    description = "corral interactive shell on /dev/${consoleTty}";
     # Wait for startup-hooks IF the policy has any. lib.optional appends
-    # the unit name only when commands != [] — vm-launcher-session.service
+    # the unit name only when commands != [] — corral-session.service
     # references a non-existent unit name otherwise and systemd warns.
     after = [
       "network-online.target"
-    ] ++ lib.optional fenced "vm-egress-proxy.service"
+    ] ++ lib.optional fenced "corral-egress-proxy.service"
       ++ lib.optional (policy.auth == "bind") "agent-home-init.service"
       ++ lib.optional (policy.startup.commands != [])
-           "vm-launcher-startup-hooks.service";
+           "corral-startup-hooks.service";
     wants = [
       "network-online.target"
-    ] ++ lib.optional fenced "vm-egress-proxy.service"
+    ] ++ lib.optional fenced "corral-egress-proxy.service"
       ++ lib.optional (policy.auth == "bind") "agent-home-init.service"
       ++ lib.optional (policy.startup.commands != [])
-           "vm-launcher-startup-hooks.service";
+           "corral-startup-hooks.service";
     wantedBy = [ "multi-user.target" ];
     # environment.sessionVariables only fires for interactive shells via
     # /etc/profile.d/, but bash --login reads those — keep the unit-level
@@ -1522,20 +1522,20 @@ in {
     before = [ "sshd.service" ];
     requires = [ "etc-vm\\x2dlauncher.mount" ];
     after = [ "etc-vm\\x2dlauncher.mount" ];
-    unitConfig.ConditionPathExists = "/etc/vm-launcher/ssh/host_ed25519_key";
+    unitConfig.ConditionPathExists = "/etc/corral/ssh/host_ed25519_key";
     serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
     script = ''
       set -eu
       install -D -m 0600 -o root -g root \
-        /etc/vm-launcher/ssh/host_ed25519_key /etc/ssh/vm_host_ed25519_key
+        /etc/corral/ssh/host_ed25519_key /etc/ssh/vm_host_ed25519_key
       install -D -m 0644 -o root -g root \
-        /etc/vm-launcher/ssh/authorized_key.pub \
+        /etc/corral/ssh/authorized_key.pub \
         /etc/ssh/authorized_keys.d/${guestUser}
     '';
   };
 
   # Git identity, system-wide. Resolved by the launcher from policy.git
-  # (default = host's identity + "vm-launcher" markers).
+  # (default = host's identity + "corral" markers).
   #
   # If git.allowedGithubOrgs is set, also ship insteadOf rules that
   # rewrite github.com URLs outside the allowlist to blocked.invalid.
@@ -1577,7 +1577,7 @@ in {
   # policy asks for the attach path. It used to be unconditionally
   # disabled here — the guest had exactly one way in, the console.
 
-  # vm-launcher-session owns the user-facing console (/dev/${consoleTty}).
+  # corral-session owns the user-facing console (/dev/${consoleTty}).
   # Stop the auto-enabled gettys for both the 16550 UART and the
   # virtio-console — systemd instantiates serial-getty@<dev>.service for
   # every device named in `console=` on the kernel cmdline, so in hvc0

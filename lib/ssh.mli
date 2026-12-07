@@ -1,4 +1,4 @@
-(** Per-session ssh material for [vm-launcher attach].
+(** Per-session ssh material for [corral attach].
 
     The guest runs sshd on its slot address over the host-only tap
     network. This module mints the keys that make attaching work with no
@@ -9,7 +9,7 @@
     state dir. *)
 
 type attach_info = {
-  id : string;  (** session id, as in [vm-launcher ls] *)
+  id : string;  (** session id, as in [corral ls] *)
   project : string;
   slot : int;
   guest_ip : string;

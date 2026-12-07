@@ -1,7 +1,7 @@
 name: pages
 
 # Builds the VitePress site (sources in docs/, config in site/) and
-# publishes it to GitHub Pages at https://louloulibs.github.io/vm-launcher/.
+# publishes it to GitHub Pages at https://louloulibs.github.io/corral/.
 on:
   push:
     branches: [main]

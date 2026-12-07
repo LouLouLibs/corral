@@ -4,11 +4,11 @@
 
 By default a VM is **fenced**. `nftables` in the guest drops every outbound
 packet that isn't from the egress proxy's uid, and the proxy
-(`vm-egress-proxy`, on `:3128`) only connects to hosts in
+(`corral-egress-proxy`, on `:3128`) only connects to hosts in
 `policy.egress.hosts`. Everything else is refused and logged:
 
 ```
-vm-egress-proxy: denied: CONNECT example.com:443 (host not in allowlist)
+corral-egress-proxy: denied: CONNECT example.com:443 (host not in allowlist)
 ```
 
 The agent's shell has `HTTPS_PROXY` set and a CA bundle that trusts a
@@ -32,9 +32,9 @@ session manifest records it.
 
 The older spellings `allowlist` / `noblock` / `block` still parse.
 
-Inside the guest, `vm-egress-status` prints the glyph for the statusline.
+Inside the guest, `corral-egress-status` prints the glyph for the statusline.
 It prints nothing outside a VM, so a shared statusline can call it guarded:
-`command -v vm-egress-status && vm-egress-status`.
+`command -v corral-egress-status && corral-egress-status`.
 
 ## The allowlist
 
@@ -91,7 +91,7 @@ The base guest ships no such rule. A site adds one through
 `mkGuest { extraModules = [ … ]; }`:
 
 ```nix
-{ vmLauncher.egress.upstreams = [
+{ corral.egress.upstreams = [
     { suffix = ".example.ts.net"; proxy = "10.42.0.1:1055"; }
   ]; }
 ```

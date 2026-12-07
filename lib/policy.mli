@@ -1,4 +1,4 @@
-(** Typed view of the Nickel policy that drives a vm-launcher session.
+(** Typed view of the Nickel policy that drives a corral session.
 
     Parsed from the Nickel-exported JSON the launcher reads. The
     source-of-truth schema lives in
@@ -113,7 +113,7 @@ type apptainer_bind = {
   optional : bool;
 }
 
-(** Site settings for the Apptainer backend ([vm-launcher apptainer]);
+(** Site settings for the Apptainer backend ([corral apptainer]);
     the microVM launcher ignores them. Command-line flags override each
     of them; [site_env] is exported after the policy's [env], and
     [--env] after that. *)
@@ -142,7 +142,7 @@ type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
     for rootless Podman, the host user otherwise. *)
 type docker_user = User_auto | User_host | User_root
 
-(** Site settings for the Docker/Podman backend ([vm-launcher docker]),
+(** Site settings for the Docker/Podman backend ([corral docker]),
     like {!apptainer}; the other backends ignore them. *)
 type docker = {
   d_image : string option;  (** image reference, e.g. [name:tag] *)
@@ -164,9 +164,9 @@ val no_docker : docker
     them empty in the contract; [Resolver.resolve_guest] fills them
     with derived defaults at launch:
     - [hostname]: RFC-1123-sanitized basename of [project] (lowercased,
-      non-alphanumerics → hyphens, collapsed, fallback ["vmlauncher"]).
+      non-alphanumerics → hyphens, collapsed, fallback ["corral"]).
     - [username]: host [$USER] with a [-vm] suffix (fallback
-      ["vmlauncher"]). *)
+      ["corral"]). *)
 type guest = {
   hostname : string option;
   username : string option;
@@ -179,7 +179,7 @@ type guest = {
       starts. Best for debugging — a broken provisioning step
       shouldn't lock you out of the VM.
     - [On_failure_block]: the systemd unit fails, which fails
-      [vm-launcher-session.service] and the VM exits. Use for strict
+      [corral-session.service] and the VM exits. Use for strict
       preconditions (e.g. "data file must exist before login"). *)
 type on_failure = On_failure_warn | On_failure_block
 
@@ -207,9 +207,9 @@ type startup = {
           broader than what provisioning needs. *)
   log_file : string option;
       (** [None] (or empty in JSON) lets the guest unit pick a default:
-          [/var/lib/vm-launcher-state/startup.log] for bind-auth +
+          [/var/lib/corral-state/startup.log] for bind-auth +
           stateDir != "" (persistent across reboots), otherwise
-          [/tmp/vm-launcher-startup.log]. *)
+          [/tmp/corral-startup.log]. *)
 }
 
 (** Neutral agent profile. The contract carries a [preset] (['claude] |
@@ -291,7 +291,7 @@ type session = {
   multiplex : multiplex;
   ssh : bool;
       (** Run sshd in the guest, bound to the slot's guest address, so
-          [vm-launcher attach] can open independent shells. Does not
+          [corral attach] can open independent shells. Does not
           affect the egress fence: the guest's nftables [input] chain is
           already accept, and the tap network is host-only. *)
   headless : bool;

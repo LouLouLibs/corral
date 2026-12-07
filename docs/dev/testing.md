@@ -12,15 +12,15 @@ it lands.** Unit tests don't boot a VM, so they can't catch boot, egress or
 DNS regressions. The suite boots real microVMs and needs KVM:
 
 ```bash
-VM_LAUNCHER_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
+CORRAL_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
 ```
 
 By default it builds the **base guest** from this checkout. To test a
-site-extended guest (e.g. after bumping the host config's `vm-launcher`
+site-extended guest (e.g. after bumping the host config's `corral`
 input), point it at the host config:
 
 ```bash
-VM_LAUNCHER_E2E=1 VM_LAUNCHER_FLAKE=/path/to/host-config \
+CORRAL_E2E=1 CORRAL_FLAKE=/path/to/host-config \
   nix develop -c dune exec test/test_e2e_vm.exe
 ```
 
@@ -28,11 +28,11 @@ VM_LAUNCHER_E2E=1 VM_LAUNCHER_FLAKE=/path/to/host-config \
   `/work`; the test asserts on them from the host.
 - Cases boot with `--fast`, except exactly one, `e2e-non-fast-egress`, which
   covers the normal image build and its egress. Keep that one.
-- `VM_LAUNCHER_E2E_ONLY=<case>[,<case>…]` runs a subset;
-  `VM_LAUNCHER_E2E_KEEP_STATE=1` keeps the session dirs for debugging.
+- `CORRAL_E2E_ONLY=<case>[,<case>…]` runs a subset;
+  `CORRAL_E2E_KEEP_STATE=1` keeps the session dirs for debugging.
 - The first run builds the guest closure (minutes); later runs take seconds
   per case.
-- Without `VM_LAUNCHER_E2E=1`, `dune test` prints `skip e2e-vm …` and passes.
+- Without `CORRAL_E2E=1`, `dune test` prints `skip e2e-vm …` and passes.
 
 ### Known spurious failure
 

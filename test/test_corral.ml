@@ -4,7 +4,7 @@
    (sample-project, VM-TESTING). Dune copies them next to the test binary so
    relative paths resolve in both `dune test` and `dune runtest`. *)
 
-open Vm_launcher_lib
+open Corral_lib
 
 let read_file path =
   let ic = open_in path in
@@ -249,14 +249,14 @@ let test_bad_auth () =
   | Ok _ -> failwith "expected parse error for bad auth value"
 
 (* Session lifecycle tests. Each one uses a fresh temp dir as state_base
-   so they don't touch the host's real /run/vm-launcher or each other. *)
+   so they don't touch the host's real /run/corral or each other. *)
 
 let rm_rf_safe path =
   if String.length path > 4 (* paranoia: never rm-rf "/" or "/tmp" *)
   then ignore (Sys.command (Printf.sprintf "rm -rf -- %s" (Filename.quote path)))
 
 let with_temp_base f =
-  let base = Filename.temp_file "vm-launcher-test-" "" in
+  let base = Filename.temp_file "corral-test-" "" in
   Sys.remove base;
   Unix.mkdir base 0o755;
   Fun.protect ~finally:(fun () -> rm_rf_safe base) (fun () -> f base)
@@ -604,11 +604,11 @@ let test_marker_email () =
     (Resolver.marker_email "bob+old@example.com"
      = "bob+old+vmlaunch@example.com");
   assert_b "no @ → fallback"
-    (Resolver.marker_email "junk" = "vm-launcher@localhost");
+    (Resolver.marker_email "junk" = "corral@localhost");
   assert_b "@ at start → fallback"
-    (Resolver.marker_email "@x" = "vm-launcher@localhost");
+    (Resolver.marker_email "@x" = "corral@localhost");
   assert_b "@ at end → fallback"
-    (Resolver.marker_email "x@" = "vm-launcher@localhost")
+    (Resolver.marker_email "x@" = "corral@localhost")
 
 let test_sanitize_hostname () =
   let eq label want got =
@@ -627,9 +627,9 @@ let test_sanitize_hostname () =
     (Resolver.sanitize_hostname "x.");
   eq "runs collapse" "a-b"
     (Resolver.sanitize_hostname "a___---...b");
-  eq "all junk → vmlauncher" "vmlauncher"
+  eq "all junk → corral" "corral"
     (Resolver.sanitize_hostname "....");
-  eq "empty → vmlauncher" "vmlauncher"
+  eq "empty → corral" "corral"
     (Resolver.sanitize_hostname "");
   eq "single char kept" "x"
     (Resolver.sanitize_hostname "x");
@@ -659,7 +659,7 @@ let test_sanitize_username () =
        "abcdefghij0123456789abcdefghij0-zzzzzz" in
      String.length s <= 32
      && s.[String.length s - 1] <> '-');
-  eq "all junk → vmlauncher" "vmlauncher"
+  eq "all junk → corral" "corral"
     (Resolver.sanitize_username "@@@@")
 
 let test_resolve_guest () =
@@ -679,7 +679,7 @@ let test_resolve_guest () =
       ~project:"/x/foo"
       ~host_user:None
   in
-  assert_b "username falls back to vmlauncher" (g.username = Some "vmlauncher");
+  assert_b "username falls back to corral" (g.username = Some "corral");
   (* Explicit policy values pass through unchanged. *)
   let g =
     Resolver.resolve_guest
@@ -699,7 +699,7 @@ let test_resolve_git_identity () =
     Resolver.resolve_git_identity ~policy_git:blank
       ~host_name:(Some "Alice") ~host_email:(Some "alice@example.com")
   in
-  assert_b "host name → marked" (r.name = Some "Alice (vm-launcher)");
+  assert_b "host name → marked" (r.name = Some "Alice (corral)");
   assert_b "host email → marked" (r.email = Some "alice+vmlaunch@example.com");
   assert_b "allowed_github_orgs preserved" (r.allowed_github_orgs = [ "X" ]);
 
@@ -708,9 +708,9 @@ let test_resolve_git_identity () =
     Resolver.resolve_git_identity ~policy_git:blank ~host_name:None
       ~host_email:None
   in
-  assert_b "no host name → vm-launcher" (r.name = Some "vm-launcher");
+  assert_b "no host name → corral" (r.name = Some "corral");
   assert_b "no host email → @localhost"
-    (r.email = Some "vm-launcher@localhost");
+    (r.email = Some "corral@localhost");
 
   (* Policy explicit values win over host *)
   let policy : Policy.git_identity =
@@ -749,14 +749,14 @@ let test_render_instructions () =
     (contains "api.anthropic.com" md);
   assert_b "mentions JULIA_PROJECT" (contains "JULIA_PROJECT=/work/env/julia" md);
   assert_b "mentions microvm-loaded path"
-    (contains "/etc/vm-launcher/microvm-loaded" md);
+    (contains "/etc/corral/microvm-loaded" md);
   (* The sample fixture has no agent.instructions → no project-specific section *)
   assert_b "no project-specific section when blank"
     (not (contains "Project-specific guidance" md))
 
 (* An Apptainer session is told it is a container under Slurm, not a
    microVM: none of the guest-only claims (tinyproxy log, tmpfs root,
-   erofs store, `vm-launcher --policy`) and the same policy-derived parts. *)
+   erofs store, `corral --policy`) and the same policy-derived parts. *)
 let test_instructions_apptainer () =
   let _, p = parse_fixture "sample-project.json" in
   let md = Render.instructions ~backend:Render.Apptainer ~agent:p.agent p in
@@ -765,7 +765,7 @@ let test_instructions_apptainer () =
   List.iter
     (fun s -> assert_b ("no " ^ s) (not (contains s md)))
     [ "tinyproxy"; "tmpfs root"; "erofs"; "VM restarts" ];
-  assert_b "policy changes through apptainer" (contains "vm-launcher apptainer --policy" md);
+  assert_b "policy changes through apptainer" (contains "corral apptainer --policy" md);
   assert_b "lists the egress hosts" (contains "api.anthropic.com" md);
   assert_b "JULIA_PROJECT still there" (contains "JULIA_PROJECT=/work/env/julia" md);
   assert_b "default is the microVM text"
@@ -1106,7 +1106,7 @@ let test_session_manifest_write () =
   assert_b "has launch_cwd" (has "launch_cwd");
   assert_b "has policy" (has "policy");
   assert_b "has flake" (has "flake");
-  assert_b "has vm_launcher" (has "vm_launcher");
+  assert_b "has corral" (has "corral");
   assert_b "has host" (has "host");
   (* id field round-trips. *)
   (match List.assoc "id" top with
@@ -1204,7 +1204,7 @@ let test_stage_proxy_auth_config_writes_file () =
   in
   assert_b "round-trip equality" (parsed = rules)
 
-(* CP3-D plumbing: vm_egress_proxy reads --proxy-auth-config with the same
+(* CP3-D plumbing: corral_egress_proxy reads --proxy-auth-config with the same
    parse/skip-blanks-and-comments policy as parse_egress_hosts, then
    concatenates with --proxy-auth inline rules (file first, inline
    appended). Tested here at the parser layer; the binary's wiring is
@@ -1333,7 +1333,7 @@ let test_stage_proxy_auth_config_empty () =
    | Error msg -> failwith ("empty parse: " ^ msg))
 
 (* CRLF endings + blanks + #-comments interleaved. Confirms
-   Proxy_lib.parse_proxy_auth_config (and via it, vm_egress_proxy's
+   Proxy_lib.parse_proxy_auth_config (and via it, corral_egress_proxy's
    --proxy-auth-config loader) tolerates Windows-edited config files. *)
 let test_parse_proxy_auth_config_crlf () =
   let content =
@@ -1504,7 +1504,7 @@ let test_shares_read_manifest () =
     output_string oc (socket ^ "\n");
     close_out oc
   in
-  mk_share "vmcfg" "/run/vm-launcher/current-session/etc" "vmcfg.sock";
+  mk_share "vmcfg" "/run/corral/current-session/etc" "vmcfg.sock";
   mk_share "work" "/home/user/project" "work.sock";
   mk_share "in-0" "/data/input-one" "in-0.sock";
   let entries = Shares.read_manifest ~runner:base in
@@ -1513,7 +1513,7 @@ let test_shares_read_manifest () =
     List.find (fun (e : Shares.manifest_entry) -> e.tag = "vmcfg") entries
   in
   assert_b "vmcfg source trimmed"
-    (vmcfg.source = "/run/vm-launcher/current-session/etc");
+    (vmcfg.source = "/run/corral/current-session/etc");
   assert_b "vmcfg socket trimmed" (vmcfg.socket = "vmcfg.sock");
   let in0 =
     List.find (fun (e : Shares.manifest_entry) -> e.tag = "in-0") entries
@@ -2054,7 +2054,7 @@ let test_boot_wait_for_sockets_success () =
       (try Unix.unlink sock_path with _ -> ()))
     (fun () -> Boot.wait_for_sockets [ sock_path ] ~timeout:2.0)
 
-(* Proxy_lib — pure helpers for the egress proxy in bin/vm_egress_proxy.ml.
+(* Proxy_lib — pure helpers for the egress proxy in bin/corral_egress_proxy.ml.
    The Lwt loop itself is exercised via the smoke test (and could
    eventually graduate to a hermetic integration test that bring up
    the proxy on an ephemeral port + curl through it). *)
@@ -2974,7 +2974,7 @@ let test_proxy_parse_upstream_rule_ipv6_bracketed () =
       assert_b "pick → same host" (r'.proxy_host = "[::1]")
   | None -> failwith "expected pick to match"
 
-(* vm-launcher ls — capture stdout, assert on the printed table. *)
+(* corral ls — capture stdout, assert on the printed table. *)
 let capture_stdout f =
   let orig_stdout = Unix.dup Unix.stdout in
   let r, w = Unix.pipe () in
@@ -3030,7 +3030,7 @@ let write_manifest ?(state_dir = "") ?(runner_json = "")
   let runner = if runner_json = "" then "" else "," ^ runner_json in
   let json =
     Printf.sprintf
-      {|{"id":"%s","launched_at":"%s","project":"%s","launch_cwd":"/x","policy":{"resolved_json":%s},"flake":{"path":null,"rev":null,"dirty":false},"vm_launcher":{"store_path":null},"host":{"hostname":"h","user":"u"}%s}|}
+      {|{"id":"%s","launched_at":"%s","project":"%s","launch_cwd":"/x","policy":{"resolved_json":%s},"flake":{"path":null,"rev":null,"dirty":false},"corral":{"store_path":null},"host":{"hostname":"h","user":"u"}%s}|}
       id launched project resolved runner
   in
   let oc = open_out path in
@@ -3882,18 +3882,18 @@ let test_validate_build_tools_expr_shape () =
   assert_b "uses getFlake" (contains "builtins.getFlake" expr);
   assert_b "uses hasAttr" (contains "builtins.hasAttr" expr);
   assert_b "uses nixosConfiguration's overlaid pkgs"
-    (contains "nixosConfigurations.vmLauncher.pkgs" expr)
+    (contains "nixosConfigurations.corral.pkgs" expr)
 
 let test_validate_build_tools_expr_honors_nixos_config_env () =
-  let prev = try Some (Sys.getenv "VM_LAUNCHER_NIXOS_CONFIG")
+  let prev = try Some (Sys.getenv "CORRAL_NIXOS_CONFIG")
              with Not_found -> None
   in
-  Unix.putenv "VM_LAUNCHER_NIXOS_CONFIG" "myCustomGuest";
+  Unix.putenv "CORRAL_NIXOS_CONFIG" "myCustomGuest";
   Fun.protect
     ~finally:(fun () ->
       match prev with
-      | Some v -> Unix.putenv "VM_LAUNCHER_NIXOS_CONFIG" v
-      | None -> Unix.putenv "VM_LAUNCHER_NIXOS_CONFIG" "")
+      | Some v -> Unix.putenv "CORRAL_NIXOS_CONFIG" v
+      | None -> Unix.putenv "CORRAL_NIXOS_CONFIG" "")
     (fun () ->
       let expr =
         Validate.build_tools_expr ~flake:"path:/x" ~tools:[ "git" ]
@@ -3901,7 +3901,7 @@ let test_validate_build_tools_expr_honors_nixos_config_env () =
       assert_b "uses the override"
         (contains "nixosConfigurations.myCustomGuest.pkgs" expr);
       assert_b "does NOT use the default"
-        (not (contains "nixosConfigurations.vmLauncher.pkgs" expr)))
+        (not (contains "nixosConfigurations.corral.pkgs" expr)))
 
 let test_validate_build_tools_expr_escapes_hostile_name () =
   (* A tool name carrying ${...} must not get interpolated by the
@@ -4393,7 +4393,7 @@ let test_stage_env_vars_round_trips_dirty_values () =
 (* --- Session.acquire_slot (per-session networking) --- *)
 
 let with_lock_temp_dir f =
-  let d = Filename.temp_file "vm-launcher-lock-test-" "" in
+  let d = Filename.temp_file "corral-lock-test-" "" in
   Sys.remove d;
   Unix.mkdir d 0o755;
   Fun.protect

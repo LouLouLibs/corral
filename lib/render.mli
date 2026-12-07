@@ -1,5 +1,5 @@
 (** Pure functions that turn a resolved {!Policy.t} into the strings
-    the launcher writes into the guest's [/etc/vm-launcher/].
+    the launcher writes into the guest's [/etc/corral/].
 
     Effects live in {!Stage}. *)
 

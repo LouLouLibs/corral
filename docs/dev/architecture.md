@@ -7,10 +7,10 @@ Four pieces, one boundary:
             │  validated against policy/contract.ncl
             ▼
   ┌──────────────────────────── HOST ────────────────────────────┐
-  │  vm-launcher (OCaml)                                          │
+  │  corral (OCaml)                                          │
   │    resolve policy → stage etc/ → nix build guest closure      │
   │    → spawn one virtiofsd per share → exec microvm-run         │
-  │  vm-egress-proxy (OCaml, Lwt+TLS) — MITM egress proxy         │
+  │  corral-egress-proxy (OCaml, Lwt+TLS) — MITM egress proxy         │
   └───────────────────────────────┬──────────────────────────────┘
                                    │ virtiofs shares + tap NIC
   ┌──────────────────────────── GUEST ───────────────────────────┐
@@ -49,7 +49,7 @@ Four pieces, one boundary:
 | `nix/guest/_proxy.nix` | the in-guest egress proxy unit |
 | `nix/host.nix` | the host module (`nixosModules.host`): wrapper, tap pool + NAT, state dir |
 | `policy/contract.ncl` | the policy contract (source of truth) |
-| `flake.nix` | packages, `nixosConfigurations.vmLauncher`, `mkGuest { extraModules }` |
+| `flake.nix` | packages, `nixosConfigurations.corral`, `mkGuest { extraModules }` |
 | `test/` | unit/CLI tests and the e2e suite |
 | `docs/`, `site/` | these pages and the VitePress site |
 
@@ -57,13 +57,13 @@ Four pieces, one boundary:
 
 `nixosModules.host` (`nix/host.nix`) provides the generic host side: the
 wrapped binaries and contract, kernel modules, the tap pool with NAT,
-`ip_forward`, the forward rule and the `/run/vm-launcher` tmpfile rule. A
+`ip_forward`, the forward rule and the `/run/corral` tmpfile rule. A
 site's own config adds only what is specific to it:
 - its *extended* guest, if any, built with
-  `inputs.vm-launcher.mkGuest { extraModules = … }` (e.g. a language
-  toolchain), and `services.vm-launcher.flake` pointing at it;
+  `inputs.corral.mkGuest { extraModules = … }` (e.g. a language
+  toolchain), and `services.corral.flake` pointing at it;
 - extras such as a tailnet upstream for the egress proxy (a host-side
-  listener and firewall rule, plus the guest's `vmLauncher.egress.upstreams`).
+  listener and firewall rule, plus the guest's `corral.egress.upstreams`).
 
 Changing the launcher or the base guest is self-contained here. The host
 config is touched only to bump the flake input or change host networking or a

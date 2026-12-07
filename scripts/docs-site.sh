@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build or preview the documentation site (VitePress; sources in docs/).
 #   scripts/docs-site.sh build     # site/.vitepress/dist, fails on dead links
-#   scripts/docs-site.sh preview   # build, then serve at http://localhost:4173/vm-launcher/
+#   scripts/docs-site.sh preview   # build, then serve at http://localhost:4173/corral/
 # The built dist/ is static files; serve it with any web server.
 # Node comes from nixpkgs when it isn't on PATH; nothing in site/ ships.
-# Optional: VMLAUNCHER_DOCS_BASE (default /vm-launcher/).
+# Optional: CORRAL_DOCS_BASE (default /corral/).
 set -Eeuo pipefail
 trap 'echo "docs-site.sh: line $LINENO failed" >&2' ERR
 

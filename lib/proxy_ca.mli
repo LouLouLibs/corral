@@ -20,7 +20,7 @@ type ca
 
 val generate_ca : ?common_name:string -> unit -> ca
 (** Generate a fresh self-signed CA. [common_name] defaults to
-    ["vm-launcher CA"]. Uses an EC P-256 key (smaller + faster than
+    ["corral CA"]. Uses an EC P-256 key (smaller + faster than
     RSA, universally supported). Requires the mirage-crypto RNG to
     have been initialised — callers should invoke
     [Mirage_crypto_rng_unix.use_default ()] once at program start. *)

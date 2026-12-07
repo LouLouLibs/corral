@@ -116,7 +116,7 @@ type multiplex = Multiplex_auto | Multiplex_tmux | Multiplex_none
 type session = {
   multiplex : multiplex;
   ssh : bool;
-      (* sshd in the guest on the slot address, for `vm-launcher attach`. *)
+      (* sshd in the guest on the slot address, for `corral attach`. *)
   headless : bool;
       (* Launcher-injected, not a contract field: set when the VM is
          booted detached. The guest then skips the console login session
@@ -319,7 +319,7 @@ let parse_work j =
 let egress_mode_of_string = function
   (* Both spellings parse. `fenced`/`unfenced`/`airgap` is the vocabulary
      the tool speaks everywhere else — the guest banner, the statusline,
-     `vm-launcher ls` — while `allowlist`/`noblock`/`block` are what it
+     `corral ls` — while `allowlist`/`noblock`/`block` are what it
      used to accept. Keeping the old ones costs three lines and means no
      policy.json, script or muscle-memory breaks. *)
   | "fenced" | "allowlist" -> Allowlist

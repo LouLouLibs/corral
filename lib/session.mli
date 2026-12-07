@@ -19,7 +19,7 @@ val state_dir : t -> string
 
 val etc_dir : t -> string
 (** Absolute path: [state_dir t ^ "/etc"]. Bridged into the guest as
-    /etc/vm-launcher via the vmcfg virtiofs share (see _guest.nix). *)
+    /etc/corral via the vmcfg virtiofs share (see _guest.nix). *)
 
 val with_state :
   state_base:string ->
@@ -29,7 +29,7 @@ val with_state :
 (** Acquire a per-session state dir at [state_base ^ "/session-<pid>"]
     (with an [etc/] subdir pre-created), run [f t], then tear down.
 
-    [state_base] is ["/run/vm-launcher"] in production; tests pass a
+    [state_base] is ["/run/corral"] in production; tests pass a
     temp dir.
 
     Tear-down (in order):
@@ -45,8 +45,8 @@ val with_state :
 
 val discover_slots : unit -> int list
 (** The host's network slot pool: every [vm-tap<i>] device under
-    /sys/class/net, sorted. [VM_LAUNCHER_SLOT_POOL="0 1"] overrides
-    discovery (nix-sandbox CLI tests, dev setups). The host's vm-launcher module
+    /sys/class/net, sorted. [CORRAL_SLOT_POOL="0 1"] overrides
+    discovery (nix-sandbox CLI tests, dev setups). The host's corral module
     provisions these; their presence IS the concurrency capacity, so
     launcher and host module deploy independently (an old host
     exposes only vm-tap0 and the launcher behaves like the v0.1.0

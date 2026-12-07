@@ -21,7 +21,7 @@
      don't have to touch the host's trust store. *)
 
 open Lwt.Infix
-open Vm_launcher_lib
+open Corral_lib
 
 let assert_b label cond =
   if not cond then failwith (Printf.sprintf "assertion failed: %s" label)
@@ -213,7 +213,7 @@ let run_test_client client_fd ca_cert ~target_host ~path =
   (* Step 4: GET *)
   let get_req =
     Printf.sprintf
-      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: vm-egress-proxy-mitm-test\r\nAccept: */*\r\n\r\n"
+      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: corral-egress-proxy-mitm-test\r\nAccept: */*\r\n\r\n"
       path target_host
   in
   Lwt_io.write tls_oc get_req >>= fun () ->
