@@ -78,6 +78,22 @@ See [tools](policies.md#tools-where-packages-come-from) and
 | `loginMessage` | string | `""` | Extra banner for the human at login (agent guidance goes in `agent.instructions`). |
 | `guest.hostname`, `guest.username` | string | `""` | `""` → project basename / host `$USER` + `-vm`. |
 
+## Container host settings
+
+Read only by `vm-launcher apptainer`; the microVM launcher ignores them. Put
+them in a host file that merges into the shared policy. See
+[Running on Slurm](container/running.md#host-settings-the-apptainer-section).
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `apptainer.image` | string | `""` | SIF path or `docker://…`. `""` → `--image` or `$VM_LAUNCHER_IMAGE`. |
+| `apptainer.slurm.account`, `.partition`, `.time` | string | `""` | Passed to `sbatch`; `""` = the cluster's default. |
+| `apptainer.slurm.gpu` | string | `""` | `sbatch --gres` (e.g. `gpu:1`); also adds `--nv`. |
+| `apptainer.slurm.exclude` | [string] | `[]` | Nodes the job must not land on (`sbatch --exclude`). |
+| `apptainer.slurm.excludeLaunchNode` | bool | `true` | Also exclude the node `--submit` runs on, when it is a Slurm node. |
+| `apptainer.binds` | [{`source`, `target`, `readOnly`, `optional`}] | `[]` | Host paths bound into the cage, absolute; `target` `""` = `source`. A missing `optional` source is skipped. |
+| `apptainer.env` | {name: string} | `{}` | Exported in the login profile after `env`, before `--env`. |
+
 ## Agents
 
 `agent` is the default agent; `extraAgents` adds more to the same VM. Both take

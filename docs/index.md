@@ -7,9 +7,9 @@ next: false
 
 # vm-launcher
 
-Coding agents in a disposable NixOS microVM {.subtitle}
+Coding agents in a disposable NixOS microVM, or a container on a Slurm cluster {.subtitle}
 
-**Platform:** NixOS host with KVM · **Agents:** Claude Code, codex · **Status:** private, in daily use {.meta}
+**Platform:** NixOS host with KVM, or Slurm + Apptainer · **Agents:** Claude Code, codex · **Status:** private, in daily use {.meta}
 
 `vm-launcher` boots coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code)
 and [codex](https://github.com/openai/codex), together if you want both)
@@ -26,7 +26,22 @@ Each project describes its cage in a small [Nickel](https://nickel-lang.org)
 policy, `envs/vm/microvm.ncl`. The launcher validates it, builds the guest,
 wires up the shares and the egress fence, and drops you at a shell inside.
 
-New here? Start with [Getting started](getting-started.md).
+## Two backends, one policy
+
+| | Part 1 · [The microVM](getting-started.md) | Part 2 · [The container](container/index.md) |
+|---|---|---|
+| Where | a NixOS host with KVM | a Slurm cluster with Apptainer |
+| Boundary | a guest kernel (cloud-hypervisor) | user namespaces |
+| Tools | built per policy, at launch | fixed in an image built by Nix |
+| Session | lives until `vm-launcher down` | a Slurm job: lives until its time limit |
+| Start | `vm-launcher` | `vm-launcher apptainer --policy … --submit` |
+
+The same `envs/vm/microvm.ncl` drives both. A cluster adds a small host
+file with its own settings (image, account, partition, nodes to avoid);
+see [Running on Slurm](container/running.md).
+
+New here? Start with [Getting started](getting-started.md) for a microVM,
+or [Apptainer on Slurm](container/index.md) for a cluster.
 
 ## A quick tour
 
@@ -57,3 +72,6 @@ the bare `claude` / `codex` keep their own permission prompts.
   documents. See [claude.ai connectors](connectors.md).
 - **Several VMs at once:** each session gets its own network slot, and launches
   queue when every slot is busy. See [Running VMs](running.md).
+- **The same cage on a cluster:** an Apptainer instance in a Slurm job, with
+  the egress proxy on the host side and the node choice steered away from
+  your interactive session. See [The container](container/index.md).

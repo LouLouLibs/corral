@@ -8,6 +8,7 @@ vm-launcher down [ID]
 vm-launcher ls [--all]
 vm-launcher clean ID… | --exited
 vm-launcher --version | --version-long
+vm-launcher apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell)
 ```
 
 ## Launching
@@ -34,9 +35,34 @@ vm-launcher --version | --version-long
 | `ls [--all]` | List sessions: live and stale first, then the newest exited (`--all`: everything). See [Running VMs](running.md#listing-sessions-ls). |
 | `clean ID…` / `clean --exited` | Delete finished sessions: registry entry, per-project link, stale `/run` state, orphaned `virtiofsd`s. Refuses running sessions. |
 
+## The container: `apptainer`
+
+`vm-launcher apptainer` runs the policy as an Apptainer instance in a Slurm
+job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
+--help` prints the full list.
+
+| Flag | Effect |
+|---|---|
+| `--print` | Print the job script and stage nothing (the default). |
+| `--submit` | Stage the session, `sbatch` it, wait until it is ready and open a shell. |
+| `--detach` | With `--submit` or `--attach-to`: return at once instead of opening a shell. |
+| `--attach-to JOBID` | Run the session as a step of an allocation you hold (`srun --overlap`). |
+| `shell` | A login shell in the running instance, from any node. |
+| `--image REF` | SIF path or `docker://…`; else `apptainer.image`, else `$VM_LAUNCHER_IMAGE`. |
+| `--project DIR` | Host dir bound at `/work`; default the policy's `project` if it exists here. |
+| `--time`, `--partition`, `--account` | Passed to `sbatch`; override `apptainer.slurm`. |
+| `--gpu GRES` | `sbatch --gres`; also adds `--nv`. |
+| `--exclude NODES` | `sbatch --exclude`, comma-separated; added to `apptainer.slurm.exclude`. |
+| `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
+| `--egress MODE` | `fenced` (default), `unfenced` or `airgap`, as for a VM. |
+| `--bind SRC[:DST[:ro]]` | Extra bind, repeatable, after the policy's. |
+| `--env NAME=VALUE` | Exported in the login profile after the policy's `env` and `apptainer.env`. |
+
 ## Environment
 
 | Variable | Use |
 |---|---|
 | `VM_LAUNCHER_FLAKE` | Path of the flake exporting `nixosConfigurations.vmLauncher` (the host config). Set by the installed wrapper; required to boot, unused by `--show`. |
 | `XDG_STATE_HOME` | Base of the per-project state dirs (default `~/.local/state`). |
+| `VM_LAUNCHER_IMAGE` | `apptainer`: the image when neither `--image` nor `apptainer.image` gives one. |
+| `VM_LAUNCHER_CONTRACT` | `apptainer`: the contract a policy is exported against where the NixOS host path does not exist (default: `<prefix>/share/vm-launcher/contract.ncl` next to the binary). |

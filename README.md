@@ -1,7 +1,10 @@
 <div align="center">
 
-<h1>vm-launcher</h1>
-<h3>Run a coding agent inside a hardened, single-purpose NixOS microVM with a policy-defined egress fence</h3>
+<img src="docs/public/corral-banner.svg" alt="corral: coding agents in a fenced pen" width="640">
+
+<h3>Run a coding agent in a hardened, single-purpose cage with a policy-defined egress fence: a NixOS microVM, or an Apptainer container on a Slurm cluster</h3>
+
+<sub><code>vm-launcher</code> is becoming <b>corral</b>; the binary keeps its name until the rename lands.</sub>
 
 [![Vibecoded](https://img.shields.io/badge/vibecoded-%E2%9C%A8-blueviolet)](https://claude.ai)
 [![OCaml](https://img.shields.io/badge/OCaml-EC6813?logo=ocaml&logoColor=white)](https://ocaml.org)
@@ -10,6 +13,40 @@
 </div>
 
 ***
+
+`vm-launcher` runs coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex)) prompts-off inside a cage whose wall **is** the security boundary: the agent sees only the project directory you share, reaches only the hosts you allowlist, and the cage is described by a small, validated [Nickel](https://nickel-lang.org) policy.
+
+## Two backends, one policy
+
+| | **Part 1 · the microVM** | **Part 2 · the container** |
+|---|---|---|
+| Where | a NixOS host with KVM | a Slurm cluster with Apptainer |
+| Boundary | a guest kernel (cloud-hypervisor) | user namespaces |
+| Tools | built per policy, at launch | fixed in an image built by Nix (`mkImage`) |
+| Session | lives until `vm-launcher down` | a Slurm job: lives until its time limit |
+| Docs | [getting started](docs/getting-started.md) | [Apptainer on Slurm](docs/container/index.md) |
+
+The same `envs/vm/microvm.ncl` drives both. On a cluster, a small host file merges in what only that cluster needs:
+
+```nickel
+# envs/vm/apptainer.ncl
+(import "microvm.ncl") & {
+  project | force = "/path/to/project",
+  apptainer = {
+    image = "/path/to/myproject-tools.sif",
+    slurm = { account = "acct", partition = "small", time = "08:00:00", exclude = [] },
+  },
+}
+```
+
+```bash
+vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit   # sbatch, wait, open a shell
+vm-launcher apptainer --policy envs/vm/apptainer.ncl shell      # another shell, from any node
+```
+
+The job avoids the node you launch it from (an interactive desktop job, say) unless you pass `--no-exclude-launch-node`.
+
+## The microVM
 
 `vm-launcher` boots one or more coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex), together in the same VM if you declare both) inside an ephemeral [cloud-hypervisor](https://www.cloudhypervisor.org/) microVM. The VM wall **is** the security boundary, so the agent runs prompts-off (`--dangerously-skip-permissions`) without putting your host at risk: it sees only the project directory you share, reaches only the hosts you allowlist, and everything it didn't write to a bridged dir is wiped on shutdown.
 
@@ -32,7 +69,7 @@ Inside the guest: `claude-run` / `codex-run` start an agent prompts-off (the VM 
 
 ## Documentation
 
-- **[The docs site](https://louloulibs.github.io/vm-launcher/)** — guide, CLI and policy reference, credentials, connectors. Sources in [`docs/`](docs/) (start at [`docs/getting-started.md`](docs/getting-started.md)); `scripts/docs-site.sh preview` serves it locally.
+- **[The docs site](https://louloulibs.github.io/vm-launcher/)** — guide, CLI and policy reference, credentials, connectors. Sources in [`docs/`](docs/) (start at [`docs/getting-started.md`](docs/getting-started.md) for the microVM, [`docs/container/index.md`](docs/container/index.md) for the container); `scripts/docs-site.sh preview` serves it locally.
 - **[`policy/contract.ncl`](policy/contract.ncl)** — the policy contract, the source of truth for every field (shares, egress, secrets, tools, the `agent` profile, resources, git identity…).
 - **[`CLAUDE.md`](CLAUDE.md)** — repo orientation, build/test commands, the mandatory e2e rule.
 

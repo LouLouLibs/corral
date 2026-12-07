@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200" role="img" aria-label="corral: coding agents in a fenced pen">
+  <style>
+    .ground { fill: #dcfce7; }
+    .post { fill: #a16207; stroke: #713f12; stroke-width: 1.2; stroke-linejoin: round; }
+    .rail { fill: none; stroke: #854d0e; stroke-width: 4.5; stroke-linecap: round; }
+    .rail.back { stroke: #a16207; stroke-width: 3.5; opacity: .75; }
+    .post.far { opacity: .85; }
+    .term { fill: #1f2328; }
+    .termbar { stroke: #3b434c; stroke-width: 1; }
+    .prompt { fill: none; stroke: #22c55e; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    .ink { fill: #1f2328; }
+    .muted { fill: #57606a; }
+    .accent { fill: #15803d; }
+    @media (prefers-color-scheme: dark) {
+      .ground { fill: #14532d; }
+      .ink { fill: #e6edf3; }
+      .muted { fill: #9198a1; }
+      .accent { fill: #4ade80; }
+      .term { fill: #0d1117; stroke: #3b434c; stroke-width: 1; }
+    }
+  </style>
+  <g>
+    <ellipse cx="100" cy="118" rx="88" ry="38" class="ground"/>
+    <path d="M87.8 88.2 V51.2 L91.3 48.2 L94.8 51.2 V88.2 Z" class="post far"/>
+    <path d="M122.3 89.7 V52.7 L125.8 49.7 L129.3 52.7 V89.7 Z" class="post far"/>
+    <path d="M55.0 92.6 V55.6 L58.5 52.6 L62.0 55.6 V92.6 Z" class="post far"/>
+    <path d="M151.7 96.8 V59.8 L155.2 56.8 L158.7 59.8 V96.8 Z" class="post far"/>
+    <path d="M30.5 102.0 V65.0 L34.0 62.0 L37.5 65.0 V102.0 Z" class="post far"/>
+    <path d="M170.1 108.1 V71.1 L173.6 68.1 L177.1 71.1 V108.1 Z" class="post far"/>
+    <path d="M19.0 114.6 V77.6 L22.5 74.6 L26.0 77.6 V114.6 Z" class="post far"/>
+    <path d="M22.0 106.0 L22.2 104.0 L22.7 102.1 L23.5 100.1 L24.7 98.2 L26.1 96.4 L27.9 94.5 L30.0 92.7 L32.5 91.0 L35.1 89.3 L38.1 87.7 L41.4 86.2 L44.8 84.8 L48.6 83.4 L52.5 82.2 L56.7 81.1 L61.0 80.0 L65.5 79.1 L70.2 78.3 L74.9 77.6 L79.8 77.0 L84.8 76.6 L89.8 76.3 L94.9 76.1 L100.0 76.0 L105.1 76.1 L110.2 76.3 L115.2 76.6 L120.2 77.0 L125.1 77.6 L129.8 78.3 L134.5 79.1 L139.0 80.0 L143.3 81.1 L147.5 82.2 L151.4 83.4 L155.2 84.8 L158.6 86.2 L161.9 87.7 L164.9 89.3 L167.5 91.0 L170.0 92.7 L172.1 94.5 L173.9 96.4 L175.3 98.2 L176.5 100.1 L177.3 102.1 L177.8 104.0 L178.0 106.0" class="rail back"/>
+    <path d="M22.0 90.0 L22.2 88.0 L22.7 86.1 L23.5 84.1 L24.7 82.2 L26.1 80.4 L27.9 78.5 L30.0 76.7 L32.5 75.0 L35.1 73.3 L38.1 71.7 L41.4 70.2 L44.8 68.8 L48.6 67.4 L52.5 66.2 L56.7 65.1 L61.0 64.0 L65.5 63.1 L70.2 62.3 L74.9 61.6 L79.8 61.0 L84.8 60.6 L89.8 60.3 L94.9 60.1 L100.0 60.0 L105.1 60.1 L110.2 60.3 L115.2 60.6 L120.2 61.0 L125.1 61.6 L129.8 62.3 L134.5 63.1 L139.0 64.0 L143.3 65.1 L147.5 66.2 L151.4 67.4 L155.2 68.8 L158.6 70.2 L161.9 71.7 L164.9 73.3 L167.5 75.0 L170.0 76.7 L172.1 78.5 L173.9 80.4 L175.3 82.2 L176.5 84.1 L177.3 86.1 L177.8 88.0 L178.0 90.0" class="rail back"/>
+    <g transform="translate(74 74)"><rect width="52" height="38" rx="6" class="term"/><path d="M0 10 H52" class="termbar"/><circle cx="7" cy="5.2" r="1.8" fill="#ef4444"/><circle cx="13" cy="5.2" r="1.8" fill="#eab308"/><circle cx="19" cy="5.2" r="1.8" fill="#22c55e"/><path d="M9 18 L16 24 L9 30" class="prompt"/><path d="M20 30 H32" class="prompt"/></g>
+    <path d="M178.0 106.0 L177.8 108.0 L177.3 109.9 L176.5 111.9 L175.3 113.8 L173.9 115.6 L172.1 117.5 L170.0 119.3 L167.5 121.0 L164.9 122.7 L161.9 124.3 L158.6 125.8 L155.2 127.2 L151.4 128.6 L147.5 129.8 L143.3 130.9 L139.0 132.0 L134.5 132.9 L129.8 133.7 L125.1 134.4 L120.2 135.0 L115.2 135.4 L110.2 135.7 L105.1 135.9 L100.0 136.0 L94.9 135.9 L89.8 135.7 L84.8 135.4 L79.8 135.0 L74.9 134.4 L70.2 133.7 L65.5 132.9 L61.0 132.0 L56.7 130.9 L52.5 129.8 L48.6 128.6 L44.8 127.2 L41.4 125.8 L38.1 124.3 L35.1 122.7 L32.5 121.0 L30.0 119.3 L27.9 117.5 L26.1 115.6 L24.7 113.8 L23.5 111.9 L22.7 109.9 L22.2 108.0 L22.0 106.0" class="rail"/>
+    <path d="M178.0 90.0 L177.8 92.0 L177.3 93.9 L176.5 95.9 L175.3 97.8 L173.9 99.6 L172.1 101.5 L170.0 103.3 L167.5 105.0 L164.9 106.7 L161.9 108.3 L158.6 109.8 L155.2 111.2 L151.4 112.6 L147.5 113.8 L143.3 114.9 L139.0 116.0 L134.5 116.9 L129.8 117.7 L125.1 118.4 L120.2 119.0 L115.2 119.4 L110.2 119.7 L105.1 119.9 L100.0 120.0 L94.9 119.9 L89.8 119.7 L84.8 119.4 L79.8 119.0 L74.9 118.4 L70.2 117.7 L65.5 116.9 L61.0 116.0 L56.7 114.9 L52.5 113.8 L48.6 112.6 L44.8 111.2 L41.4 109.8 L38.1 108.3 L35.1 106.7 L32.5 105.0 L30.0 103.3 L27.9 101.5 L26.1 99.6 L24.7 97.8 L23.5 95.9 L22.7 93.9 L22.2 92.0 L22.0 90.0" class="rail"/>
+    <path d="M174.0 121.4 V84.4 L177.5 81.4 L181.0 84.4 V121.4 Z" class="post"/>
+    <path d="M22.9 127.9 V90.9 L26.4 87.9 L29.9 90.9 V127.9 Z" class="post"/>
+    <path d="M162.5 134.0 V97.0 L166.0 94.0 L169.5 97.0 V134.0 Z" class="post"/>
+    <path d="M41.3 139.2 V102.2 L44.8 99.2 L48.3 102.2 V139.2 Z" class="post"/>
+    <path d="M138.0 143.4 V106.4 L141.5 103.4 L145.0 106.4 V143.4 Z" class="post"/>
+    <path d="M70.7 146.3 V109.3 L74.2 106.3 L77.7 109.3 V146.3 Z" class="post"/>
+    <path d="M105.2 147.8 V110.8 L108.7 107.8 L112.2 110.8 V147.8 Z" class="post"/>
+  </g>
+  <text x="210" y="108" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="72" font-weight="700" letter-spacing="-1.5" class="ink">corral</text>
+  <text x="213" y="142" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" class="muted">coding agents in a fenced pen</text>
+  <text x="213" y="170" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" class="accent">microVM on NixOS · Apptainer on Slurm</text>
+</svg>
