@@ -8,7 +8,7 @@ corral down [ID]
 corral ls [--all]
 corral clean ID… | --exited
 corral --version | --version-long
-corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | --print-policy)
+corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | sessions | --print-policy)
 corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | --print-policy)
 ```
 
@@ -49,6 +49,8 @@ job; see [Running on Slurm](container/running.md). `corral apptainer
 | `--detach` | With `--submit` or `--attach-to`: return at once instead of opening a shell. |
 | `--attach-to JOBID` | Run the session as a step of an allocation you hold (`srun --overlap`). |
 | `shell` | A login shell in the running instance, from any node. |
+| `sessions` | This project's sessions: name, job, node, Slurm state. |
+| `--session NAME` | Another session of the project in its own job; hostname, instance and job name get `-NAME`, `$HOME` is shared. Give it to `shell` too. |
 | `--image REF` | SIF path or `docker://…`; else `apptainer.image`, else `$CORRAL_IMAGE`. |
 | `--project DIR` | Host dir bound at `/work`; default the policy's `project` if it exists here. |
 | `--time`, `--partition`, `--account` | Passed to `sbatch`; override `apptainer.slurm`. |

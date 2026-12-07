@@ -37,10 +37,10 @@ let policy ?(mode = Policy.Allowlist) () =
     egress = { p.egress with mode };
     agent = { p.agent with config_host = Some "/home/alice/.claude" } }
 
-let opts ?gpu ?(exclude = []) ?(extra_binds = []) () : Apptainer.opts =
+let opts ?gpu ?(exclude = []) ?(extra_binds = []) ?session () : Apptainer.opts =
   { image = "/images/tools.sif"; state_dir = "/state/myproject";
     instance = "corral-myhost"; project = "/data/myproject"; time = Some "1-00:00:00";
-    partition = Some "small"; account = None; gpu; exclude; job_name = None; extra_binds }
+    partition = Some "small"; account = None; gpu; exclude; job_name = None; session; extra_binds }
 
 let bash_n label script =
   let f = Filename.temp_file "apptainer-test" ".sh" in
@@ -274,8 +274,45 @@ let test_image_manifest () =
   check "not a manifest"
     (match Apptainer.image_gaps p (`Assoc [ "tools", `String "git" ]) with Error _ -> true | Ok _ -> false)
 
+(* --session: its own etc/, run/ and job files; $HOME stays shared. *)
+let test_session () =
+  let p = policy () in
+  let o = opts ~session:"east" () in
+  check "session dir" (Apptainer.session_dir o = "/state/myproject/apptainer/sessions/east");
+  check "unnamed session dir" (Apptainer.session_dir (opts ()) = "/state/myproject/apptainer");
+  check "home shared" (Apptainer.home_dir o = Apptainer.home_dir (opts ()));
+  let j = Apptainer.job_script p o in
+  check "job state in the session dir"
+    (contains "S='/state/myproject/apptainer/sessions/east'\n" j
+     && contains "#SBATCH --output=/state/myproject/apptainer/sessions/east/job-%j.log" j);
+  check "home from the shared dir" (contains "/state/myproject/apptainer/home:/home/" j);
+  check "etc and run from the session dir"
+    (contains "/apptainer/sessions/east/etc:/etc/corral:ro" j
+     && contains "/apptainer/sessions/east/run:/run/corral" j);
+  check "startup log per session" (contains "startup${CORRAL_SESSION:+-$CORRAL_SESSION}.log" (Apptainer.init_script p));
+  let ok n = Apptainer.check_session_name n in
+  check "names" (ok "EAST" = Ok "east" && ok "w-2" = Ok "w-2");
+  check "bad names"
+    (List.for_all (fun n -> Result.is_error (ok n))
+       [ ""; "-a"; "a-"; "a b"; "a/b"; "a_b"; String.make 25 'a' ])
+
+let test_sessions_listing () =
+  let d = Filename.temp_dir "corral-sessions" "" in
+  let mk sub = let x = d ^ "/apptainer" ^ sub in
+    ignore (Sys.command ("mkdir -p " ^ Filename.quote x));
+    let oc = open_out (x ^ "/job.id") in output_string oc "1\n"; close_out oc in
+  check "none yet" (Apptainer.sessions ~state_dir:d = []);
+  mk "/sessions/we"; mk ""; mk "/sessions/ea";
+  ignore (Sys.command ("mkdir -p " ^ Filename.quote (d ^ "/apptainer/sessions/never")));
+  let names = List.map fst (Apptainer.sessions ~state_dir:d) in
+  check "unnamed first, then by name, only those that ran"
+    (names = [ None; Some "ea"; Some "we" ]);
+  ignore (Sys.command ("rm -rf " ^ Filename.quote d))
+
 let cases =
   [ "image-manifest", test_image_manifest;
+    "session", test_session;
+    "sessions-listing", test_sessions_listing;
  "binds-order", test_binds_order;
     "binds-hidden-and-extra", test_binds_hidden_and_extra;
     "parse-bind", test_parse_bind;

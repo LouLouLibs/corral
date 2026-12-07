@@ -568,7 +568,8 @@ let apptainer_usage =
   corral apptainer --policy PATH [OPTIONS] [--print]
   corral apptainer --policy PATH [OPTIONS] --submit [--detach]
   corral apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
-  corral apptainer --policy PATH [--project DIR] shell
+  corral apptainer --policy PATH [--project DIR] [--session NAME] shell
+  corral apptainer --policy PATH [--project DIR] sessions
   corral apptainer --policy PATH --print-policy
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
@@ -579,6 +580,11 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
                      memory apply, not policy.resources
   shell              open a login shell in the running instance (from
                      any node: it goes through srun --overlap)
+  sessions           list this project's sessions: name, job, node, state
+  --session NAME     a further session of the same project, in its own
+                     job (e.g. one per worktree). Hostname, instance and
+                     job name get -NAME; $HOME is shared, so one agent
+                     login serves all. Give it to shell too.
   --print-policy     print the policy as JSON, exported through this
                      binary's contract: what mkImage { policy = ...; }
                      builds an image from
@@ -738,12 +744,13 @@ let is_file f = Sys.file_exists f && not (Sys.is_directory f)
 
 (* etc/, home/, run/ and empty/ of a container session (Apptainer or
    Docker): the same cage either way. *)
-let stage_cage ?(extra_env = []) ~backend ~source ~s (p : Policy.t) =
+let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   let etc_dir = s ^ "/etc" in
+  let home_dir = match home with Some h -> h | None -> s ^ "/home" in
   Util.rm_rf etc_dir;
   List.iter
     (fun (d, perm) -> Util.mkdir_p ~perm d)
-    [ (s, 0o700); (etc_dir, 0o700); (s ^ "/home", 0o700); (s ^ "/run", 0o700);
+    [ (s, 0o700); (etc_dir, 0o700); (home_dir, 0o700); (s ^ "/run", 0o700);
       (s ^ "/empty", 0o500) ];
   Stage.all ~backend ~etc_dir ~source p;
   Mirage_crypto_rng_unix.use_default ();
@@ -767,15 +774,15 @@ let stage_cage ?(extra_env = []) ~backend ~source ~s (p : Policy.t) =
              List.iter
                (fun f ->
                  let src = Filename.concat host_home f
-                 and dst = Filename.concat (s ^ "/home") f in
+                 and dst = Filename.concat home_dir f in
                  if Sys.file_exists src && not (Sys.file_exists dst) then
                    Util.copy_file ~perm:0o600 src dst)
                a.home_state_files)
            (Policy.agents p))
 
 let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
-  let s = o.state_dir ^ "/apptainer" in
-  stage_cage ~extra_env ~backend:Render.Apptainer ~source ~s p;
+  let s = Apptainer.session_dir o in
+  stage_cage ~extra_env ~home:(Apptainer.home_dir o) ~backend:Render.Apptainer ~source ~s p;
   Util.write_file ~perm:0o700 (s ^ "/job.sh") (Apptainer.job_script ~is_file p o);
   s ^ "/job.sh"
 
@@ -785,7 +792,7 @@ let do_apptainer args =
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
-  and ignore_mismatch = ref false and job_name = ref None in
+  and ignore_mismatch = ref false and job_name = ref None and session = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -804,6 +811,11 @@ let do_apptainer args =
         parse r
     | "--no-exclude-launch-node" :: r -> exclude_launch_node := Some false; parse r
     | "--job-name" :: v :: r -> job_name := Some v; parse r
+    | "--session" :: v :: r ->
+        (match Apptainer.check_session_name v with
+         | Ok n -> session := Some n
+         | Error e -> bad "apptainer: %s" e);
+        parse r
     | "--egress" :: v :: r ->
         (egress :=
            match v with
@@ -834,6 +846,7 @@ let do_apptainer args =
     | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
     | "shell" :: r -> mode := `Shell; parse r
+    | "sessions" :: r -> mode := `Sessions; parse r
     | a :: _ -> bad "apptainer: unknown argument %S" a
   in
   parse args;
@@ -870,6 +883,15 @@ let do_apptainer args =
         { p with egress = { p.egress with mode = m } }
   in
   let p = fully_resolve { p with project } in
+  (* A named session is told apart everywhere it shows: the prompt's
+     hostname, the instance, the job name. *)
+  let p =
+    match !session with
+    | None -> p
+    | Some n ->
+        let h = Option.value p.guest.hostname ~default:"corral" in
+        { p with guest = { p.guest with hostname = Some (h ^ "-" ^ n) } }
+  in
   let state_dir = Option.get p.state_dir in
   let instance =
     "corral-" ^ (match p.guest.hostname with Some h -> h | None -> "session")
@@ -893,7 +915,10 @@ let do_apptainer args =
         else Some { Apptainer.src = b.src; dst = b.dst; ro = b.ro })
       a.binds
   in
-  let extra_env = a.site_env @ !extra_env in
+  let extra_env =
+    a.site_env @ !extra_env
+    @ match !session with Some n -> [ ("CORRAL_SESSION", n) ] | None -> []
+  in
   (* The node this runs on, if Slurm knows it as a node: --submit from an
      interactive job (a desktop session, say) would otherwise often land
      the cage on that same node. A login node is not a Slurm node, and
@@ -926,11 +951,21 @@ let do_apptainer args =
     { image = image_or_die (); state_dir; instance; project;
       time = !time |? a.time; partition = !partition |? a.partition;
       account = !account |? a.account; gpu = !gpu |? a.gpu;
-      exclude = (match !mode with `Attach _ | `Shell | `Print_policy -> [] | _ -> Lazy.force exclude);
-      job_name = !job_name |? a.job_name;
+      exclude =
+        (match !mode with
+         | `Attach _ | `Shell | `Sessions | `Print_policy -> []
+         | _ -> Lazy.force exclude);
+      (* --job-name is taken as given; the policy's gets the session's
+         suffix, as the default (the instance) already has it. *)
+      job_name =
+        (match !job_name, a.job_name, !session with
+         | (Some _ as j), _, _ -> j
+         | None, Some j, Some n -> Some (j ^ "-" ^ n)
+         | None, j, _ -> j);
+      session = !session;
       extra_binds = policy_binds @ !extra }
   in
-  let s = state_dir ^ "/apptainer" in
+  let s = Apptainer.session_dir_of ~state_dir !session in
   (* How to reconnect, as the user would type it: a wrapper script sets
      CORRAL_SHELL_HINT; otherwise this binary's own path, which works
      whether or not it is on PATH. *)
@@ -943,13 +978,22 @@ let do_apptainer args =
           (List.map Filename.quote
              ([ Sys.executable_name; "apptainer"; "--policy"; abs path ]
               @ (if project = policy_project then [] else [ "--project"; project ])
+              @ (match !session with Some n -> [ "--session"; n ] | None -> [])
               @ [ "shell" ]))
   in
   let open_shell () =
     let id =
       match Util.read_file_opt (s ^ "/job.id") with
       | Some id -> String.trim id
-      | None -> bad "apptainer: no session under %s (start one with --submit or --attach-to)" s
+      | None ->
+          let others =
+            List.map
+              (fun (n, _) -> match n with Some n -> "--session " ^ n | None -> "(unnamed)")
+              (Apptainer.sessions ~state_dir)
+          in
+          Util.log_error "apptainer: no session under %s (start one with --submit or --attach-to)%s" s
+            (if others = [] then "" else "; this project has: " ^ String.concat ", " others);
+          exit 2
     in
     let inner = Apptainer.shell_command ~instance in
     let argv =
@@ -1051,6 +1095,10 @@ let do_apptainer args =
        | Unix.WEXITED 0, out ->
            (* --parsable prints "id" or "id;cluster". *)
            let id = List.hd (String.split_on_char ';' (String.trim out)) in
+           (* Now, not when the job starts: `sessions` and `shell` know a
+              queued session; the job writes the same id when it runs. *)
+           Util.write_file ~perm:0o600 (s ^ "/job.id") (id ^ "\n");
+           (try Sys.remove (s ^ "/job.node") with Sys_error _ -> ());
            Util.log_info "submitted job %s (%s)%s" id job
              (if interactive then "" else "; when it runs:");
            then_shell id
@@ -1072,6 +1120,31 @@ let do_apptainer args =
         (if interactive then "" else "; then:");
       then_shell jobid
   | `Shell -> open_shell ()
+  | `Sessions ->
+      let read d f = Option.map String.trim (Util.read_file_opt (d ^ "/" ^ f)) in
+      let state id =
+        if id = "none" then "-"
+        else
+          match
+            Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true
+              ~prog:"squeue" ~args:[| "squeue"; "-h"; "-j"; id; "-o"; "%T" |] ()
+          with
+          | Unix.WEXITED 0, out when String.trim out <> "" -> String.trim out
+          | Unix.WEXITED _, _ -> "ended"
+          | _ -> "?"
+          | exception _ -> "?"
+      in
+      (match Apptainer.sessions ~state_dir with
+       | [] -> Util.log_info "no sessions under %s" (Apptainer.session_dir_of ~state_dir None)
+       | l ->
+           Printf.printf "%-26s %-10s %-10s %s\n" "SESSION" "JOB" "NODE" "STATE";
+           List.iter
+             (fun (n, d) ->
+               let id = Option.value (read d "job.id") ~default:"?" in
+               Printf.printf "%-26s %-10s %-10s %s\n"
+                 (match n with Some n -> n | None -> "(unnamed)")
+                 id (Option.value (read d "job.node") ~default:"?") (state id))
+             l)
 
 (* Subcommand dispatch. The first non-flag argv (if any) selects a
    subcommand; otherwise we fall through to the legacy flag-only

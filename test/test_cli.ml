@@ -523,6 +523,37 @@ let test_cli_apptainer_policy_section () =
   assert_b "a missing optional bind is skipped" (not (contains "/opt/x" so));
   assert_b "and said so" (contains "not-here" se)
 
+(* --session: hostname, instance and the policy's job name get -NAME;
+   state goes under apptainer/sessions/NAME; a bad name is refused. *)
+let test_cli_apptainer_session () =
+  with_temp_base @@ fun base ->
+  let state_base = base ^ "/state" and home = base ^ "/home" and xdg = base ^ "/xdg" in
+  List.iter (fun d -> Unix.mkdir d 0o755) [ state_base; home; xdg ];
+  write_policy ~path:(base ^ "/microvm.ncl") ~project:base ~tools_ncl:"[\"coreutils\"]" ();
+  let host = base ^ "/apptainer.ncl" in
+  let oc = open_out host in
+  output_string oc
+    "(import \"microvm.ncl\") & { guest.hostname | force = \"proj\",\n\
+    \  apptainer = { image = \"/images/tools.sif\", slurm.jobName = \"corral-proj\" } }\n";
+  close_out oc;
+  let env = [ "CORRAL_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg ] in
+  let rc, so, se =
+    spawn_main ~env_overrides:env
+      [ "apptainer"; "--policy"; host; "--session"; "East"; "--no-exclude-launch-node"; "--print" ]
+  in
+  if rc <> 0 then failwith ("apptainer --session --print failed: " ^ se);
+  assert_b "job name gets the session" (contains "#SBATCH --job-name=corral-proj-east\n" so);
+  assert_b "instance gets the session" (contains "NAME='corral-proj-east'" so);
+  assert_b "hostname gets the session" (contains "'--hostname' 'proj-east'" so);
+  assert_b "state under sessions/east" (contains "/apptainer/sessions/east/job-%j.log" so);
+  assert_b "home is the shared one" (contains "/apptainer/home:/home/" so);
+  let rc, _, se =
+    spawn_main ~env_overrides:env [ "apptainer"; "--policy"; host; "--session"; "a/b"; "--print" ]
+  in
+  assert_b "a bad name is refused" (rc = 2 && contains "--session" se);
+  let rc, so, _ = spawn_main ~env_overrides:env [ "apptainer"; "--policy"; host; "sessions" ] in
+  assert_b "sessions with none yet" (rc = 0 && not (contains "east" so))
+
 (* #22: --print-policy prints the exported policy as JSON (what mkImage
    builds from), and needs no image. *)
 let test_cli_apptainer_print_policy () =
@@ -590,6 +621,7 @@ let cases =
     "cli-egress-bad-value-exits-two", test_cli_egress_bad_value_exits_two;
     "cli-apptainer-policy-section", test_cli_apptainer_policy_section;
     "cli-apptainer-print-policy", test_cli_apptainer_print_policy;
+    "cli-apptainer-session", test_cli_apptainer_session;
     "cli-apptainer-contract-through-import", test_cli_apptainer_contract_through_import;
   ]
 

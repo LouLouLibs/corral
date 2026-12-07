@@ -42,7 +42,7 @@ let binds ?is_file (p : Policy.t) o =
   let ao : Apptainer.opts =
     { image = o.image; state_dir = o.state_dir; instance = o.name; project = o.project;
       time = None; partition = None; account = None; gpu = None; exclude = []; job_name = None;
-      extra_binds = [] }
+      session = None; extra_binds = [] }
   in
   let users =
     if o.as_root then []
