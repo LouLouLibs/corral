@@ -494,7 +494,8 @@ let test_cli_apptainer_policy_section () =
     "(import \"microvm.ncl\") & {\n\
     \  apptainer = {\n\
     \    image = \"/images/tools.sif\",\n\
-    \    slurm = { account = \"acct-from-policy\", partition = \"part-from-policy\", time = \"01:00:00\" },\n\
+    \    slurm = { account = \"acct-from-policy\", partition = \"part-from-policy\", time = \"01:00:00\",\n\
+    \              exclude = [\"node-a\"] },\n\
     \    binds = [\n\
     \      { source = \"%s\", readOnly = true },\n\
     \      { source = \"%s/not-here\", target = \"/opt/x\", optional = true },\n\
@@ -508,13 +509,16 @@ let test_cli_apptainer_policy_section () =
     spawn_main
       ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
                        "VM_LAUNCHER_IMAGE", "/images/from-env.sif" ]
-      [ "apptainer"; "--policy"; host; "--partition"; "part-from-flag"; "--print" ]
+      [ "apptainer"; "--policy"; host; "--partition"; "part-from-flag";
+        "--exclude"; "node-b,node-c"; "--no-exclude-launch-node"; "--print" ]
   in
   if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
   assert_b "image from the policy, over $VM_LAUNCHER_IMAGE" (contains "IMAGE='/images/tools.sif'" so);
   assert_b "account from the policy" (contains "#SBATCH --account=acct-from-policy" so);
   assert_b "flag overrides the policy's partition" (contains "#SBATCH --partition=part-from-flag" so);
   assert_b "time from the policy" (contains "#SBATCH --time=01:00:00" so);
+  assert_b "--exclude adds to the policy's"
+    (contains "#SBATCH --exclude=node-a,node-b,node-c\n" so);
   assert_b "the cache is bound read-only" (contains ("--bind '" ^ cache ^ ":" ^ cache ^ ":ro'") so);
   assert_b "a missing optional bind is skipped" (not (contains "/opt/x" so));
   assert_b "and said so" (contains "not-here" se)

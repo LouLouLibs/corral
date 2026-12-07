@@ -581,7 +581,7 @@ shell; leaving that shell leaves the session running. With --detach (or
 when stdin is not a terminal) they return at once instead.
 
 The policy's `apptainer` section carries what only this host needs:
-image, slurm account/partition/time/gpu, extra binds (optional ones are
+image, slurm account/partition/time/gpu/exclude, extra binds (optional ones are
 skipped when missing) and env. Keep the shared policy as it is and put
 them in a host file that merges into it:
 
@@ -589,7 +589,8 @@ them in a host file that merges into it:
     project | force = "/path/to/project/here",
     apptainer = {
       image = "/path/to/tools.sif",
-      slurm = { account = "acct", partition = "small", time = "08:00:00" },
+      slurm = { account = "acct", partition = "small", time = "08:00:00",
+                exclude = ["node07"] },
       binds = [ { source = "/scratch/cache", readOnly = true, optional = true } ],
       env = { NAME = "value" },
     },
@@ -603,6 +604,12 @@ Options (each overrides the policy's apptainer section):
   --time T  --partition P  --account A
                      passed to sbatch
   --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
+  --exclude NODES    sbatch --exclude, comma-separated; added to the
+                     policy's slurm.exclude
+  --no-exclude-launch-node
+                     let the job land on the node --submit runs on (by
+                     default it is excluded when it is a Slurm node, e.g.
+                     an interactive desktop job's; slurm.excludeLaunchNode)
   --egress MODE      fenced (default), unfenced or airgap, as for a VM
   --bind SRC[:DST[:ro]]
                      extra bind, repeatable, after the policy's
@@ -758,7 +765,7 @@ let do_apptainer args =
   and project = ref None and time = ref None and partition = ref None
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
-  and extra_env = ref [] in
+  and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -772,6 +779,10 @@ let do_apptainer args =
     | "--partition" :: v :: r -> partition := Some v; parse r
     | "--account" :: v :: r -> account := Some v; parse r
     | "--gpu" :: v :: r -> gpu := Some v; parse r
+    | "--exclude" :: v :: r ->
+        exclude := !exclude @ List.filter (( <> ) "") (String.split_on_char ',' v);
+        parse r
+    | "--no-exclude-launch-node" :: r -> exclude_launch_node := Some false; parse r
     | "--egress" :: v :: r ->
         (egress :=
            match v with
@@ -856,10 +867,39 @@ let do_apptainer args =
       a.binds
   in
   let extra_env = a.site_env @ !extra_env in
+  (* The node this runs on, if Slurm knows it as a node: --submit from an
+     interactive job (a desktop session, say) would otherwise often land
+     the cage on that same node. A login node is not a Slurm node, and
+     without sinfo there is nothing to exclude. *)
+  let launch_node () =
+    let host = List.hd (String.split_on_char '.' (Unix.gethostname ())) in
+    match
+      Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true
+        ~prog:"sinfo" ~args:[| "sinfo"; "-h"; "-N"; "-n"; host; "-o"; "%N" |] ()
+    with
+    | Unix.WEXITED 0, out when String.trim out <> "" -> Some host
+    | _ -> None
+    | exception _ -> None
+  in
+  let exclude =
+    lazy
+    (let base = a.exclude @ !exclude in
+    let self =
+      if Option.value !exclude_launch_node ~default:a.exclude_launch_node then
+        match launch_node () with
+        | Some h when not (List.mem h base) ->
+            Util.log_info "excluding the launch node %s (--no-exclude-launch-node to allow it)" h;
+            [ h ]
+        | _ -> []
+      else []
+    in
+    base @ self)
+  in
   let opts () : Apptainer.opts =
     { image = image_or_die (); state_dir; instance; project;
       time = !time |? a.time; partition = !partition |? a.partition;
       account = !account |? a.account; gpu = !gpu |? a.gpu;
+      exclude = (match !mode with `Attach _ | `Shell -> [] | _ -> Lazy.force exclude);
       extra_binds = policy_binds @ !extra }
   in
   let s = state_dir ^ "/apptainer" in

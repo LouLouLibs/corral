@@ -317,6 +317,11 @@
         partition | String | default = "",
         time | String | default = "",
         gpu | String | default = "",   # --gres, e.g. "gpu:1"; also adds --nv
+        # Nodes the job must not land on (sbatch --exclude).
+        exclude | Array String | default = [],
+        # Also exclude the node --submit runs on, when it is a Slurm node
+        # (say, an interactive desktop job's), so the cage gets its own.
+        excludeLaunchNode | Bool | default = true,
       } | default = {},
       # Host paths bound into the cage, after the project and before
       # --bind. Absolute paths; target "" = same path as source. An

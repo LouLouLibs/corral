@@ -123,6 +123,11 @@ type apptainer = {
   partition : string option;
   time : string option;
   gpu : string option;  (** [sbatch --gres] *)
+  exclude : string list;  (** [sbatch --exclude] *)
+  exclude_launch_node : bool;
+      (** Also exclude the node [--submit] runs on, when it is a Slurm
+          node (e.g. an interactive desktop job's), so the cage does not
+          compete with it. *)
   binds : apptainer_bind list;
   site_env : (string * string) list;
 }
