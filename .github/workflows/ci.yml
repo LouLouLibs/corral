@@ -47,6 +47,12 @@ jobs:
           for b in diff tar curl; do
             grep -qE "^(\./)?bin/$b\$" files.txt || { echo "missing /bin/$b"; exit 1; }
           done
+          # The manifest the launcher checks a policy against (#22): the
+          # policy's tools, then the agent's package.
+          f=$(for l in $(tar -tzf image.tar.gz | grep '\.tar$'); do tar -xzOf image.tar.gz "$l" | tar -t | grep -qE '^(\./)?etc/vm-launcher-image\.json$' && echo "$l"; done | tail -1)
+          [ -n "$f" ] || { echo "missing /etc/vm-launcher-image.json"; exit 1; }
+          tar -xzOf image.tar.gz "$f" | tar -xO --wildcards '*etc/vm-launcher-image.json' \
+            | nix run nixpkgs#jq -- -e '.tools == ["git", "jq"] and .rPackages == []'
 
   secrets:
     runs-on: ubuntu-latest

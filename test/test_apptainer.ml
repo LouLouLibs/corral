@@ -248,8 +248,30 @@ let test_policy_section () =
   check "relative source rejected" (rejects {|{ "binds": [ { "source": "rel" } ] }|});
   check "bad env name rejected" (rejects {|{ "env": { "not-a-name": "x" } }|})
 
+(* #22: what the image must provide, and the comparison with a manifest. *)
+let test_image_manifest () =
+  let p = policy () in
+  let p = { p with tools = [ "git"; "jq"; "git" ]; r = { packages = [ "readxl" ] } } in
+  let want = Apptainer.image_tools p in
+  check "tools first, deduplicated" (List.filteri (fun i _ -> i < 2) want = [ "git"; "jq" ]);
+  check "agent package added" (List.mem p.agent.package want);
+  check "no duplicates"
+    (List.length want = List.length (List.sort_uniq compare want));
+  let manifest tools rpk =
+    `Assoc [ "name", `String "x";
+             "tools", `List (List.map (fun s -> `String s) tools);
+             "rPackages", `List (List.map (fun s -> `String s) rpk) ]
+  in
+  check "current image: no gaps"
+    (Apptainer.image_gaps p (manifest (want @ [ "extra" ]) [ "readxl" ]) = Ok ([], []));
+  check "stale image: the missing names"
+    (Apptainer.image_gaps p (manifest [ "git" ] []) = Ok (List.tl want, [ "readxl" ]));
+  check "not a manifest"
+    (match Apptainer.image_gaps p (`Assoc [ "tools", `String "git" ]) with Error _ -> true | Ok _ -> false)
+
 let cases =
-  [ "binds-order", test_binds_order;
+  [ "image-manifest", test_image_manifest;
+ "binds-order", test_binds_order;
     "binds-hidden-and-extra", test_binds_hidden_and_extra;
     "parse-bind", test_parse_bind;
     "job-fenced", test_job_fenced;

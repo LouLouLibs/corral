@@ -566,6 +566,7 @@ let apptainer_usage =
   vm-launcher apptainer --policy PATH [OPTIONS] --submit [--detach]
   vm-launcher apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
   vm-launcher apptainer --policy PATH [--project DIR] shell
+  vm-launcher apptainer --policy PATH --print-policy
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print            print the job script; stage nothing (default)
@@ -575,6 +576,14 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
                      memory apply, not policy.resources
   shell              open a login shell in the running instance (from
                      any node: it goes through srun --overlap)
+  --print-policy     print the policy as JSON, exported through this
+                     binary's contract: what mkImage { policy = ...; }
+                     builds an image from
+
+Before --submit and --attach-to, the image's manifest (written by mkImage)
+is compared with the policy: a tool or R package the policy lists and the
+image lacks stops the start, with what to rebuild. --ignore-image-mismatch
+starts anyway.
 
 --submit and --attach-to wait for the session to be ready, then open its
 shell; leaving that shell leaves the session running. With --detach (or
@@ -765,7 +774,8 @@ let do_apptainer args =
   and project = ref None and time = ref None and partition = ref None
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
-  and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None in
+  and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
+  and ignore_mismatch = ref false in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -807,6 +817,8 @@ let do_apptainer args =
          | _ -> bad "apptainer: --env expects NAME=VALUE");
         parse r
     | "--print" :: r -> mode := `Print; parse r
+    | "--print-policy" :: r -> mode := `Print_policy; parse r
+    | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
     | "--submit" :: r -> mode := `Submit; parse r
     | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
@@ -828,6 +840,10 @@ let do_apptainer args =
     | Ok p -> p
     | Error m -> Util.log_error "parse %s: %s" path m; exit 2
   in
+  if !mode = `Print_policy then begin
+    print_endline (Yojson.Safe.pretty_to_string (Policy.to_json p));
+    exit 0
+  end;
   let policy_project = p.project in
   let project =
     match !project with
@@ -899,7 +915,7 @@ let do_apptainer args =
     { image = image_or_die (); state_dir; instance; project;
       time = !time |? a.time; partition = !partition |? a.partition;
       account = !account |? a.account; gpu = !gpu |? a.gpu;
-      exclude = (match !mode with `Attach _ | `Shell -> [] | _ -> Lazy.force exclude);
+      exclude = (match !mode with `Attach _ | `Shell | `Print_policy -> [] | _ -> Lazy.force exclude);
       extra_binds = policy_binds @ !extra }
   in
   let s = state_dir ^ "/apptainer" in
@@ -974,12 +990,49 @@ let do_apptainer args =
     end
     else Util.log_info "  %s" shell_hint
   in
+  (* #22: a policy that lists a tool its image lacks fails here, not as a
+     missing command inside the cage. Only a local SIF is read (a
+     docker:// reference would be pulled for it). *)
+  let check_image () =
+    let image = image_or_die () in
+    if Sys.file_exists image then
+      match
+        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"apptainer"
+          ~args:[| "apptainer"; "exec"; "--cleanenv"; "--containall"; image; "cat"; Apptainer.manifest_path |] ()
+      with
+      | exception _ -> Util.log_warn "image check: could not run apptainer; not checked"
+      | Unix.WEXITED 0, out -> (
+          match Apptainer.image_gaps p (Yojson.Safe.from_string out) with
+          | exception Yojson.Json_error _ | Error _ ->
+              Util.log_warn "image check: %s has an unreadable manifest; not checked" image
+          | Ok ([], []) -> ()
+          | Ok (tools, rpk) ->
+              let says what l = if l = [] then [] else [ Printf.sprintf "%s %s" what (String.concat ", " l) ] in
+              let gaps = String.concat "; " (says "tools" tools @ says "R packages" rpk) in
+              if !ignore_mismatch then
+                Util.log_warn "WARNING \xe2\x80\x94 the image lacks what the policy lists (%s); starting anyway" gaps
+              else begin
+                Util.log_error
+                  "the image %s lacks what the policy lists: %s.\n\
+                   Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from\n\
+                   `vm-launcher apptainer --policy %s --print-policy`), or pass\n\
+                   --ignore-image-mismatch to start without them."
+                  image gaps path;
+                exit 1
+              end)
+      | _ ->
+          Util.log_warn
+            "image check: %s has no %s (built before vm-launcher 0.4.0?); tools not checked"
+            image Apptainer.manifest_path
+  in
   match !mode with
+  | `Print_policy -> assert false
   | `Print ->
       let home = Option.value ~default:"" (Sys.getenv_opt "HOME") in
       print_string
         (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
+      check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       clear_ready ();
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
@@ -991,6 +1044,7 @@ let do_apptainer args =
            then_shell id
        | _ -> Util.log_error "sbatch failed for %s" job; exit 1)
   | `Attach jobid ->
+      check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       let log = s ^ "/attach.log" in
       (* Detached step: it holds the instance for as long as the

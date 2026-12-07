@@ -81,3 +81,24 @@ val job_script : ?is_file:(string -> bool) -> Policy.t -> opts -> string
 val shell_command : instance:string -> string list
 (** argv that opens a login shell in the running instance (run on the
     job's node, e.g. via [srun --overlap --jobid <id> --pty]). *)
+
+(** {2 The image's manifest}
+
+    [mkImage] writes the tool names and R packages it was built from to
+    {!manifest_path} in the image. Before a session starts, the launcher
+    reads it and compares it with the policy, so a policy that lists a
+    tool its image lacks is caught at once instead of inside the cage. *)
+
+val manifest_path : string
+(** [/etc/vm-launcher-image.json]: outside [/etc/vm-launcher], which the
+    cage binds over. *)
+
+val image_tools : Policy.t -> string list
+(** What the image must provide: [tools] plus each declared agent's
+    [package], without duplicates, in that order. This is what [mkImage]
+    builds from a policy. *)
+
+val image_gaps : Policy.t -> Yojson.Safe.t -> (string list * string list, string) result
+(** [Ok (tools, r_packages)] the policy needs and the manifest lacks
+    (both empty when the image is current); [Error] when the JSON is not
+    a manifest. *)

@@ -19,20 +19,24 @@ This part covers:
 
 **1. An image of the policy's tools, built by Nix.** `mkImage` resolves tool
 names the way the microVM guest does (`pkgs.${name}`, through the same module
-evaluation), so a site's overlays apply unchanged. Build it wherever Nix runs,
-usually the site's CI, and push it to a registry:
+evaluation), so a site's overlays apply unchanged. It builds from the policy
+itself: `--print-policy` exports it as JSON, through the launcher's own
+contract, and `mkImage` takes `tools`, each agent's `package` and
+`r.packages` from that. Build it wherever Nix runs, usually the site's CI,
+and push it to a registry:
 
 ```nix
 # in the site flake
 packages.x86_64-linux.agent-image = inputs.vm-launcher.mkImage {
   name = "myproject-tools";
-  tools = [ "git" "gh" "jq" "ripgrep" "uv" "julia-bin" "claude-code" ];
-  rPackages = [ "readxl" ];
-  extraModules = [ ./my-site-guest.nix ];   # the overlays mkGuest uses
+  policy = ./policy.json;                    # from --print-policy, at build time
+  extraTools = [ "mint-gh-token" ];          # what the site adds beyond the policy
+  extraModules = [ ./my-site-guest.nix ];    # the overlays mkGuest uses
 };
 ```
 
 ```bash
+vm-launcher apptainer --policy envs/vm/apptainer.ncl --print-policy > site/policy.json
 nix build .#agent-image                     # a docker archive
 skopeo copy docker-archive:result docker://ghcr.io/myorg/myproject-tools:latest
 ```
@@ -54,7 +58,30 @@ nix build .#agent-image && gunzip -c result > image.tar
 APPTAINER_TMPDIR=$TMPDIR apptainer build myproject-tools.sif docker-archive://image.tar
 ```
 
-The tool list is part of the image. Changing `tools` means a new image.
+The tool list is part of the image, so changing `tools` means a new image.
+Write `policy.json` in the same step as the build, every time, and never by
+hand: a copy kept beside the flake goes stale without telling anyone.
+(`mkImage { tools = [ ... ]; rPackages = [ ... ]; }` without a policy still
+works, for an image that is not tied to one.)
+
+### The image checks itself against the policy
+
+The image carries `/etc/vm-launcher-image.json`, the tool names and R
+packages it was built from. Before `--submit` and `--attach-to`, the
+launcher reads it from the SIF and compares it with the policy. If the
+policy lists something the image lacks, the start stops before anything is
+queued:
+
+```
+vm-launcher: the image /path/to/myproject-tools.sif lacks what the policy lists: tools gawk, util-linux.
+Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from
+`vm-launcher apptainer --policy envs/vm/apptainer.ncl --print-policy`), or pass
+--ignore-image-mismatch to start without them.
+```
+
+An image built before the manifest existed gets a warning instead. A
+`docker://` reference is not checked, since reading it would mean pulling
+it.
 
 **2. The transcriber.** `vm-launcher apptainer` reads the policy and writes a
 Slurm job that runs the image. With the cluster's settings in a host file

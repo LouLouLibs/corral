@@ -428,3 +428,28 @@ let shell_command ~instance =
   in
   [ "apptainer"; "exec"; "--cleanenv" ] @ colorterm
   @ [ "--pwd"; "/work"; "instance://" ^ instance; "/bin/bash"; "-l" ]
+
+(* --- the image's manifest (#22) ------------------------------------- *)
+
+let manifest_path = "/etc/vm-launcher-image.json"
+
+let image_tools (p : Policy.t) =
+  let seen = Hashtbl.create 32 in
+  List.filter
+    (fun n -> if Hashtbl.mem seen n then false else (Hashtbl.add seen n (); true))
+    (p.tools @ List.map (fun (a : Policy.agent) -> a.package) (Policy.agents p))
+
+let image_gaps (p : Policy.t) manifest =
+  let names k =
+    match manifest with
+    | `Assoc kvs -> (
+        match List.assoc_opt k kvs with
+        | Some (`List l) -> Some (List.filter_map (function `String s -> Some s | _ -> None) l)
+        | _ -> None)
+    | _ -> None
+  in
+  match names "tools", names "rPackages" with
+  | Some tools, Some rpk ->
+      let missing want have = List.filter (fun n -> not (List.mem n have)) want in
+      Ok (missing (image_tools p) tools, missing p.r.packages rpk)
+  | _ -> Error "not a vm-launcher image manifest (no tools / rPackages lists)"
