@@ -51,12 +51,33 @@ corral docker --policy envs/vm/docker.ncl up               # start, wait, open a
 corral docker --policy envs/vm/docker.ncl up --detach      # start, wait, return
 corral docker --policy envs/vm/docker.ncl shell            # another shell
 corral docker --policy envs/vm/docker.ncl down             # stop and remove both containers
+corral docker --policy envs/vm/docker.ncl sessions         # this project's sessions, running or not
 ```
 
 `up` stages `<stateDir>/docker/`, starts the proxy, waits for its socket,
 starts the cage, waits for its startup commands, then opens a login shell.
 Leaving the shell leaves the cage running. Unlike a Slurm job, there is no
 time limit: it lives until `down`, or until the runtime stops it.
+
+### Several sessions of one project
+
+`--session NAME` runs another session of the same project, with its own
+cage and proxy, for example one per worktree:
+
+```bash
+corral docker --policy envs/vm/docker.ncl --session east up --detach
+corral docker --policy envs/vm/docker.ncl --session west up --detach
+corral docker --policy envs/vm/docker.ncl --session east shell
+corral docker --policy envs/vm/docker.ncl --session east down
+```
+
+It works as for [Apptainer](../container/running.md#several-sessions-of-one-project):
+the session's `etc/`, `run/` and `proxy/` live under
+`<stateDir>/docker/sessions/NAME/`; the hostname and both container names
+get `-NAME`; `$CORRAL_SESSION` is set inside; `$HOME`
+(`<stateDir>/docker/home`) is shared, with a startup log per session.
+`shell` and `down` need the same `--session` as `up`. The cages split this
+machine's CPUs and memory, each up to `resources`.
 
 ## Two containers and the fence
 

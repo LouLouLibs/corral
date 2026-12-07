@@ -19,10 +19,31 @@ type opts = {
   uid : int;
   gid : int;
   limits : bool;
+  session : string option;
   extra_binds : Apptainer.bind list;
 }
 
-let session_dir o = o.state_dir ^ "/docker"
+let base_dir ~state_dir = state_dir ^ "/docker"
+
+let session_dir_of ~state_dir = function
+  | None -> base_dir ~state_dir
+  | Some n -> base_dir ~state_dir ^ "/sessions/" ^ n
+
+let session_dir o = session_dir_of ~state_dir:o.state_dir o.session
+
+(* One $HOME for every session of a project, as for Apptainer. *)
+let home_dir o = base_dir ~state_dir:o.state_dir ^ "/home"
+
+(* A session has run here once its etc/ was staged. *)
+let sessions ~state_dir =
+  let named =
+    match Sys.readdir (base_dir ~state_dir ^ "/sessions") with
+    | a -> List.sort compare (Array.to_list a)
+    | exception Sys_error _ -> []
+  in
+  List.filter
+    (fun n -> Sys.file_exists (session_dir_of ~state_dir n ^ "/etc"))
+    (None :: List.map Option.some named)
 let proxy_name o = o.name ^ "-proxy"
 
 let runtime_name = function Docker -> "docker" | Podman -> "podman"
@@ -57,7 +78,7 @@ let binds ?is_file (p : Policy.t) o =
     b.dst = Apptainer.etc ^ "/proxy-ca-key.pem" || b.dst = Apptainer.etc ^ "/proxy-secrets"
   in
   List.filter (fun b -> not (hides b)) (Apptainer.binds ?is_file ~session:s p ao)
-  @ [ { Apptainer.src = s ^ "/home"; dst = home p; ro = false } ]
+  @ [ { Apptainer.src = home_dir o; dst = home p; ro = false } ]
   @ users @ o.extra_binds
 
 let passwd p o =

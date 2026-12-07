@@ -9,7 +9,7 @@ corral ls [--all]
 corral clean ID… | --exited
 corral --version | --version-long
 corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | sessions | --print-policy)
-corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | --print-policy)
+corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | sessions | --print-policy)
 ```
 
 ## Launching
@@ -77,6 +77,8 @@ this machine; see [Docker or Podman](docker/index.md). `corral docker
 | `--detach` | With `up`: return once the cage is ready. |
 | `shell` | A login shell in the running cage. |
 | `down` | Stop and remove the cage and its proxy. |
+| `sessions` | This project's sessions and whether each runs. |
+| `--session NAME` | Another session of the project, with its own cage and proxy; as for `apptainer`. Give it to `shell` and `down` too. |
 | `--print-policy` | As for `apptainer`. |
 | `--image REF`, `--archive PATH` | Override `docker.image` / `docker.archive`. |
 | `--runtime docker\|podman` | Override `docker.runtime`. |
