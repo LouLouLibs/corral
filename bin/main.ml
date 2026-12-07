@@ -723,7 +723,7 @@ let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts
     (fun (d, perm) -> Util.mkdir_p ~perm d)
     [ (s, 0o700); (etc_dir, 0o700); (s ^ "/home", 0o700); (s ^ "/run", 0o700);
       (s ^ "/empty", 0o500) ];
-  Stage.all ~etc_dir ~source p;
+  Stage.all ~backend:Render.Apptainer ~etc_dir ~source p;
   Mirage_crypto_rng_unix.use_default ();
   if Apptainer.fenced p then begin
     Stage.proxy_ca ~etc_dir (Proxy_ca.generate_ca ());

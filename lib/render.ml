@@ -3,7 +3,10 @@ let egress_hosts (p : Policy.t) =
 
 (* Rendered per agent: a two-agent VM gets a CLAUDE.md and an AGENTS.md,
    each written from the point of view of the agent that will read it. *)
-let instructions ~(agent : Policy.agent) (p : Policy.t) =
+type backend = Microvm | Apptainer
+
+let instructions ?(backend = Microvm) ~(agent : Policy.agent) (p : Policy.t) =
+  let ct = backend = Apptainer in
   let basename = Filename.basename p.project in
   let egress_list = String.concat ", " p.egress.hosts in
   let julia_env = p.julia.env in
@@ -24,12 +27,21 @@ let instructions ~(agent : Policy.agent) (p : Policy.t) =
   Buffer.add_string buf
     (Printf.sprintf "# vm-launcher session (%s)\n\n" basename);
   Buffer.add_string buf
-    {|You are running inside a NixOS microVM (vm-launcher). Some context that
+    (if ct then
+       {|You are running inside an Apptainer container (vm-launcher), in a Slurm
+job on a shared cluster. Some context that applies to this session
+specifically:
+
+## Tools and conventions
+
+|}
+     else
+       {|You are running inside a NixOS microVM (vm-launcher). Some context that
 applies to this session specifically:
 
 ## Tools and conventions
 
-|};
+|});
   (* Only claim what this policy actually provides. A GitHub token is
      there only if a secret exports it; julia wiring only if julia is in
      the toolset. Anything site-specific beyond that (a sysimage, a
@@ -66,11 +78,27 @@ applies to this session specifically:
                     Printf.sprintf "`%s` (start it with `%s-run`)" a.command a.name)
                   others))));
   Buffer.add_string buf
-    "\n## Network egress\n\nOnly these hosts are reachable (everything else \
-     fails at the in-VM proxy):\n\n";
+    (if ct then
+       "\n## Network egress\n\nOnly these hosts are reachable (everything else \
+        fails at the egress proxy):\n\n"
+     else
+       "\n## Network egress\n\nOnly these hosts are reachable (everything else \
+        fails at the in-VM proxy):\n\n");
   Buffer.add_string buf (Printf.sprintf "    %s\n\n" egress_list);
   Buffer.add_string buf
-    {|If a fetch fails with "Connection refused" or "Could not resolve", the
+    (if ct then
+       {|If a fetch fails (the proxy refuses the connection, or "Could not resolve"), the
+likely cause is the proxy denying the host. Don't try to bypass the proxy:
+the container has no network of its own, only the proxy at 127.0.0.1:3128,
+which runs on the host side (its log is not visible from here).
+
+## Persistence
+
+- `/work` is the project (rw); subpaths under `work.readOnly` are RO
+  — run `mount | grep /work` to see which.
+|}
+     else
+       {|If a fetch fails with "Connection refused" or "Could not resolve", the
 likely cause is the proxy denying the host. Don't try to bypass the proxy.
 The proxy log is at `/var/log/tinyproxy.log`.
 
@@ -78,17 +106,41 @@ The proxy log is at `/var/log/tinyproxy.log`.
 
 - `/work` is the project (rw); subpaths under `work.readOnly` are RO
   — run `mount | grep /work` to see which.
-|};
+|});
   if julia then
     Buffer.add_string buf
-      "- `/work/.julia` is the Julia depot (persists across VM restarts).\n";
+      (if ct then "- `/work/.julia` is the Julia depot (persists across sessions).\n"
+       else "- `/work/.julia` is the Julia depot (persists across VM restarts).\n");
   Buffer.add_string buf
     (Printf.sprintf
-       "- `~/%s/projects/` is the session log (persists; `%s --resume`\n  \
-        works across VM restarts).\n"
+       (if ct then
+          "- `~/%s/projects/` is the session log (persists; `%s --resume`\n  \
+           works across sessions).\n"
+        else
+          "- `~/%s/projects/` is the session log (persists; `%s --resume`\n  \
+           works across VM restarts).\n")
        config_dir command);
   Buffer.add_string buf
-    {|- The tmpfs root is wiped on shutdown; only the bridged dirs persist.
+    (if ct then
+       {|- `$HOME` persists across sessions (it lives in the session's state dir
+  on the host). `/tmp` is on the node's local disk and is wiped when the
+  job ends. The rest of the filesystem is the read-only image.
+
+## What NOT to do
+
+- **`/etc/vm-launcher/microvm-loaded.json` is the resolved policy this
+  container was started from** (egress mode, tools, binds, …) — it
+  reflects any command-line overrides like `--egress`.
+  (`microvm-loaded.ncl`, when present, is the verbatim source and does
+  NOT show overrides.) Both are read-only; policy changes happen on the
+  host (`vm-launcher apptainer --policy PATH`), not in here.
+- **The toolset is fixed in the container image, built from
+  `policy.tools`.** You can't add system-wide packages mid-session —
+  there is no `nix` and the image is read-only.
+  For project-local Python deps use `uv` in a venv.
+|}
+     else
+       {|- The tmpfs root is wiped on shutdown; only the bridged dirs persist.
 
 ## What NOT to do
 
@@ -102,7 +154,7 @@ The proxy log is at `/var/log/tinyproxy.log`.
   add system-wide packages mid-session — `nix` isn't even in PATH, and
   the guest's /nix/store is a hermetic erofs image, not the host's.
   For project-local Python deps use `uv` in a venv.
-|};
+|};);
   if julia then
     Buffer.add_string buf
       "  For Julia, use `Pkg.add` (the depot at `/work/.julia` persists\n  \

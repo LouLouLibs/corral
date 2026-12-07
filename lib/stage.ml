@@ -6,13 +6,13 @@ let egress_hosts ~etc_dir p =
    though CLAUDE.md and AGENTS.md differ — two agents of the SAME preset
    (two claudes on different tasks) would otherwise overwrite each other's
    file. The guest's per-agent home-init reads its own path. *)
-let instructions ~etc_dir (p : Policy.t) =
+let instructions ?backend ~etc_dir (p : Policy.t) =
   List.iter
     (fun (a : Policy.agent) ->
       let dir = etc_dir ^ "/instructions/" ^ a.name in
       Util.mkdir_p ~perm:0o755 dir;
       Util.write_file (dir ^ "/" ^ a.instructions_file)
-        (Render.instructions ~agent:a p))
+        (Render.instructions ?backend ~agent:a p))
     (Policy.agents p)
 
 let microvm_loaded ~etc_dir ~(source : Resolver.policy_source) (p : Policy.t) =
@@ -171,9 +171,9 @@ let resolve_shares (p : Policy.t) : Policy.t =
   in
   { p with shares }
 
-let all ~etc_dir ~source p =
+let all ?backend ~etc_dir ~source p =
   egress_hosts ~etc_dir p;
-  instructions ~etc_dir p;
+  instructions ?backend ~etc_dir p;
   microvm_loaded ~etc_dir ~source p;
   secrets ~etc_dir p;
   (* env-vars staged AFTER secrets so the loginShellInit ordering
