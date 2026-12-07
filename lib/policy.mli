@@ -134,6 +134,32 @@ type apptainer = {
 
 val no_apptainer : apptainer
 
+type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
+
+(** Who the cage runs as. [User_host]: [--user uid:gid] (Docker, or Podman
+    with subordinate ids). [User_root]: root in the container, which in
+    rootless Podman is the invoking user on the host. [User_auto]: root
+    for rootless Podman, the host user otherwise. *)
+type docker_user = User_auto | User_host | User_root
+
+(** Site settings for the Docker/Podman backend ([vm-launcher docker]),
+    like {!apptainer}; the other backends ignore them. *)
+type docker = {
+  d_image : string option;  (** image reference, e.g. [name:tag] *)
+  d_archive : string option;
+      (** docker archive ([mkImage]'s output) loaded when [d_image] is not
+          in the runtime's store yet *)
+  d_runtime : docker_runtime;
+  d_runtime_args : string list;
+      (** global flags before every runtime command, e.g. Podman's
+          [--root] for storage on a local disk *)
+  d_user : docker_user;
+  d_binds : apptainer_bind list;
+  d_env : (string * string) list;
+}
+
+val no_docker : docker
+
 (** Per-guest identity. Both fields are [None] when the policy left
     them empty in the contract; [Resolver.resolve_guest] fills them
     with derived defaults at launch:
@@ -308,6 +334,7 @@ type t = {
   startup : startup;
   guest : guest;
   apptainer : apptainer;
+  docker : docker;
 }
 
 (** Every agent in the session, default first. Order is load-bearing: the

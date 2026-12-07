@@ -49,6 +49,9 @@ Usage:
                             run the policy as an Apptainer instance under
                             Slurm, for hosts without KVM (see
                             `vm-launcher apptainer --help`)
+  vm-launcher docker ...
+                            run the policy as a Docker or Podman container
+                            on this machine (see `vm-launcher docker --help`)
   vm-launcher clean --exited
                             delete every session that is not running
                             (states "exited" and "stale")
@@ -731,15 +734,16 @@ let export_policy path =
 
 let is_file f = Sys.file_exists f && not (Sys.is_directory f)
 
-let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
-  let s = o.state_dir ^ "/apptainer" in
+(* etc/, home/, run/ and empty/ of a container session (Apptainer or
+   Docker): the same cage either way. *)
+let stage_cage ?(extra_env = []) ~backend ~source ~s (p : Policy.t) =
   let etc_dir = s ^ "/etc" in
   Util.rm_rf etc_dir;
   List.iter
     (fun (d, perm) -> Util.mkdir_p ~perm d)
     [ (s, 0o700); (etc_dir, 0o700); (s ^ "/home", 0o700); (s ^ "/run", 0o700);
       (s ^ "/empty", 0o500) ];
-  Stage.all ~backend:Render.Apptainer ~etc_dir ~source p;
+  Stage.all ~backend ~etc_dir ~source p;
   Mirage_crypto_rng_unix.use_default ();
   if Apptainer.fenced p then begin
     Stage.proxy_ca ~etc_dir (Proxy_ca.generate_ca ());
@@ -765,7 +769,11 @@ let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts
                  if Sys.file_exists src && not (Sys.file_exists dst) then
                    Util.copy_file ~perm:0o600 src dst)
                a.home_state_files)
-           (Policy.agents p));
+           (Policy.agents p))
+
+let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
+  let s = o.state_dir ^ "/apptainer" in
+  stage_cage ~extra_env ~backend:Render.Apptainer ~source ~s p;
   Util.write_file ~perm:0o700 (s ^ "/job.sh") (Apptainer.job_script ~is_file p o);
   s ^ "/job.sh"
 
@@ -1065,6 +1073,350 @@ let do_apptainer args =
    subcommand; otherwise we fall through to the legacy flag-only
    launch path. Keep this minimal — Arg.parse handles the launch
    flags after we strip the subcommand. *)
+(* --- docker backend (#24) ------------------------------------------- *)
+
+let docker_usage =
+  {|usage:
+  vm-launcher docker --policy PATH [OPTIONS] [--print]
+  vm-launcher docker --policy PATH [OPTIONS] up [--detach]
+  vm-launcher docker --policy PATH shell
+  vm-launcher docker --policy PATH down
+  vm-launcher docker --policy PATH --print-policy
+
+Run a policy as a Docker or Podman container on this machine.
+  --print            print the commands `up` runs; stage nothing (default)
+  up                 stage the session, start the egress proxy and the
+                     cage, wait until it is ready, open a shell in it;
+                     leaving the shell leaves it running
+  --detach           with up: return once it is ready
+  shell              a login shell in the running cage
+  down               stop and remove the cage and its proxy
+  --print-policy     the policy as JSON (what mkImage builds from)
+
+The policy's `docker` section carries what only this machine needs:
+
+  (import "microvm.ncl") & {
+    project | force = "/path/to/project/here",
+    docker = {
+      image = "myproject-tools:latest",
+      archive = "/path/to/myproject-tools.tar.gz",   # loaded if missing
+      runtime = 'auto,                               # 'docker | 'podman
+      runtimeArgs = [],                              # e.g. podman --root DIR
+      user = 'auto,                                  # 'host | 'root
+      binds = [ { source = "/data/cache", readOnly = true, optional = true } ],
+      env = { NAME = "value" },
+    },
+  }
+
+Options (each overrides the policy's docker section):
+  --image REF        image reference (else docker.image, else
+                     $VM_LAUNCHER_IMAGE)
+  --archive PATH     docker archive loaded when the image is missing
+  --runtime R        docker or podman
+  --user MODE        host (--user uid:gid) or root (rootless Podman: you)
+  --project DIR      host dir bound at /work
+  --egress MODE      fenced (default), unfenced or airgap
+  --bind SRC[:DST[:ro]]   extra bind, repeatable
+  --env NAME=VALUE   exported in the login profile, repeatable
+  --ignore-image-mismatch
+                     start even if the image lacks a tool the policy lists
+|}
+
+let do_docker args =
+  let policy = ref None and image = ref None and archive = ref None
+  and runtime = ref None and user = ref None and project = ref None
+  and extra = ref [] and extra_env = ref [] and egress = ref None
+  and mode = ref `Print and detach = ref false and ignore_mismatch = ref false in
+  let bad fmt =
+    Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string docker_usage; exit 2) fmt
+  in
+  let rec parse = function
+    | [] -> ()
+    | ("-h" | "--help") :: _ -> print_string docker_usage; exit 0
+    | "--policy" :: v :: r -> policy := Some v; parse r
+    | "--image" :: v :: r -> image := Some v; parse r
+    | "--archive" :: v :: r -> archive := Some v; parse r
+    | "--runtime" :: v :: r ->
+        (runtime :=
+           match v with
+           | "docker" -> Some Policy.Runtime_docker
+           | "podman" -> Some Policy.Runtime_podman
+           | _ -> bad "docker: --runtime expects docker or podman");
+        parse r
+    | "--user" :: v :: r ->
+        (user :=
+           match v with
+           | "host" -> Some Policy.User_host
+           | "root" -> Some Policy.User_root
+           | _ -> bad "docker: --user expects host or root");
+        parse r
+    | "--project" :: v :: r -> project := Some v; parse r
+    | "--egress" :: v :: r ->
+        (egress :=
+           match v with
+           | "fenced" | "allowlist" -> Some Policy.Allowlist
+           | "unfenced" | "noblock" -> Some Policy.Unrestricted
+           | "airgap" | "block" -> Some Policy.Airgap
+           | _ -> bad "docker: --egress expects fenced, unfenced or airgap");
+        parse r
+    | "--bind" :: v :: r ->
+        (match Apptainer.parse_bind v with
+         | Ok b -> extra := !extra @ [ b ]
+         | Error e -> bad "%s" e);
+        parse r
+    | "--env" :: v :: r ->
+        (match String.index_opt v '=' with
+         | Some i when i > 0 ->
+             extra_env := !extra_env @ [ (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)) ]
+         | _ -> bad "docker: --env expects NAME=VALUE");
+        parse r
+    | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
+    | "--print" :: r -> mode := `Print; parse r
+    | "--print-policy" :: r -> mode := `Print_policy; parse r
+    | "--detach" :: r -> detach := true; parse r
+    | "up" :: r -> mode := `Up; parse r
+    | "shell" :: r -> mode := `Shell; parse r
+    | "down" :: r -> mode := `Down; parse r
+    | a :: _ -> bad "docker: unknown argument %S" a
+  in
+  parse args;
+  let path =
+    match !policy with
+    | Some p -> p
+    | None -> (
+        let root = try Resolver.find_project_root () with _ -> Sys.getcwd () in
+        match Resolver.resolve_source ~project:root ~override:None with
+        | Resolver.Override p -> p
+        | Resolver.Default -> bad "docker: no policy found; pass --policy")
+  in
+  let p =
+    match Policy.of_json (export_policy path) with
+    | Ok p -> p
+    | Error m -> Util.log_error "parse %s: %s" path m; exit 2
+  in
+  if !mode = `Print_policy then begin
+    print_endline (Yojson.Safe.pretty_to_string (Policy.to_json p));
+    exit 0
+  end;
+  let project =
+    match !project with
+    | Some d -> d
+    | None -> if Sys.file_exists p.project then p.project else Sys.getcwd ()
+  in
+  let p =
+    match !egress with
+    | None -> p
+    | Some m ->
+        if m = Policy.Unrestricted then
+          Util.log_warn "WARNING \xe2\x80\x94 --egress unfenced: the cage uses the host's network, no allowlist";
+        { p with egress = { p.egress with mode = m } }
+  in
+  let p = fully_resolve { p with project } in
+  let d = p.docker in
+  let ( |? ) x y = match x with Some _ -> x | None -> y in
+  let on_path prog =
+    List.exists
+      (fun dir -> dir <> "" && Sys.file_exists (Filename.concat dir prog))
+      (String.split_on_char ':' (Option.value ~default:"" (Sys.getenv_opt "PATH")))
+  in
+  let runtime =
+    match Option.value !runtime ~default:d.d_runtime with
+    | Policy.Runtime_docker -> Docker.Docker
+    | Policy.Runtime_podman -> Docker.Podman
+    | Policy.Runtime_auto -> if on_path "podman" then Docker.Podman else Docker.Docker
+  in
+  let rt = Docker.runtime_name runtime in
+  let capture argv =
+    match
+      Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:(List.hd argv)
+        ~args:(Array.of_list argv) ()
+    with
+    | Unix.WEXITED 0, out -> Some (String.trim out)
+    | _ -> None
+    | exception _ -> None
+  in
+  (* Rootless Podman: root in the container is the invoking user, and on
+     cgroup v1 it cannot set CPU or memory limits. *)
+  let rootless, cgroup_v1 =
+    match runtime with
+    | Docker.Docker -> (false, false)
+    | Docker.Podman -> (
+        match
+          capture (rt :: d.d_runtime_args @ [ "info"; "--format"; "{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}" ])
+        with
+        | Some s -> (
+            match String.split_on_char ' ' s with
+            | [ r; v ] -> (r = "true", v = "v1")
+            | _ -> (true, false))
+        | None -> (true, false))
+  in
+  let as_root =
+    match Option.value !user ~default:d.d_user with
+    | Policy.User_root -> true
+    | Policy.User_host -> false
+    | Policy.User_auto -> runtime = Docker.Podman && rootless
+  in
+  let image_or_die () =
+    match !image |? d.d_image |? Sys.getenv_opt "VM_LAUNCHER_IMAGE" with
+    | Some i when i <> "" -> i
+    | _ -> bad "docker: no image: set docker.image in the policy, --image or $VM_LAUNCHER_IMAGE"
+  in
+  let policy_binds =
+    List.filter_map
+      (fun (b : Policy.apptainer_bind) ->
+        if b.optional && not (Sys.file_exists b.src) then begin
+          Util.log_info "optional bind %s: not on this host, skipped" b.src;
+          None
+        end
+        else Some { Apptainer.src = b.src; dst = b.dst; ro = b.ro })
+      d.d_binds
+  in
+  let name = "vml-" ^ (match p.guest.hostname with Some h -> h | None -> "session") in
+  let opts () : Docker.opts =
+    { runtime; runtime_args = d.d_runtime_args; image = image_or_die ();
+      state_dir = Option.get p.state_dir; name; project; as_root;
+      uid = Unix.getuid (); gid = Unix.getgid ();
+      limits = not (rootless && cgroup_v1);
+      extra_binds = policy_binds @ !extra }
+  in
+  let run argv =
+    Sys.command (String.concat " " (List.map Filename.quote argv))
+  in
+  let quiet argv =
+    Sys.command (String.concat " " (List.map Filename.quote argv) ^ " >/dev/null 2>&1")
+  in
+  (* `run -d` prints the container id; keep stderr for the reason it failed. *)
+  let run_noout argv =
+    Sys.command (String.concat " " (List.map Filename.quote argv) ^ " >/dev/null")
+  in
+  let exec argv = Unix.execvp (List.hd argv) (Array.of_list argv) in
+  let running o n = capture (Docker.running_argv o n) = Some "true" in
+  let open_shell o =
+    if not (running o o.name) then begin
+      Util.log_error "no running cage %s (start it with `up`)" o.name;
+      exit 1
+    end;
+    exec (Docker.shell_argv ~tty:(Unix.isatty Unix.stdin) o)
+  in
+  let ensure_image o =
+    if quiet (Docker.image_present_argv o) <> 0 then
+      match !archive |? d.d_archive with
+      | Some a when a <> "" && Sys.file_exists a ->
+          Util.log_info "loading %s into %s (once)" a rt;
+          if run (Docker.load_argv o a) <> 0 then (Util.log_error "%s load %s failed" rt a; exit 1)
+      | Some a when a <> "" -> Util.log_error "image %s is not loaded and %s does not exist" o.image a; exit 1
+      | _ -> Util.log_error "image %s is not in %s's store (set docker.archive, or load it)" o.image rt; exit 1
+  in
+  let check_image o =
+    match capture (Docker.manifest_argv o) with
+    | None ->
+        Util.log_warn "image check: %s has no %s (built before vm-launcher 0.4.0?); tools not checked"
+          o.image Apptainer.manifest_path
+    | Some out -> (
+        match Apptainer.image_gaps p (Yojson.Safe.from_string out) with
+        | exception Yojson.Json_error _ | Error _ ->
+            Util.log_warn "image check: %s has an unreadable manifest; not checked" o.image
+        | Ok ([], []) -> ()
+        | Ok (tools, rpk) ->
+            let says what l = if l = [] then [] else [ Printf.sprintf "%s %s" what (String.concat ", " l) ] in
+            let gaps = String.concat "; " (says "tools" tools @ says "R packages" rpk) in
+            if !ignore_mismatch then
+              Util.log_warn "WARNING \xe2\x80\x94 the image lacks what the policy lists (%s); starting anyway" gaps
+            else begin
+              Util.log_error
+                "the image %s lacks what the policy lists: %s.\n\
+                 Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from\n\
+                 `vm-launcher docker --policy %s --print-policy`), or pass\n\
+                 --ignore-image-mismatch to start without them."
+                o.image gaps path;
+              exit 1
+            end)
+  in
+  let wait_for what ~cond ~alive ~secs ~on_fail =
+    let deadline = Unix.gettimeofday () +. secs in
+    let rec loop () =
+      if cond () then ()
+      else if not (alive ()) then (Util.log_error "%s stopped before it was ready" what; on_fail (); exit 1)
+      else if Unix.gettimeofday () > deadline then (Util.log_error "%s not ready after %.0fs" what secs; on_fail (); exit 1)
+      else (Unix.sleepf 0.5; loop ())
+    in
+    loop ()
+  in
+  match !mode with
+  | `Print_policy -> assert false
+  | `Print -> print_string (Docker.script ~is_file p (opts ()))
+  | `Shell -> open_shell (opts ())
+  | `Down ->
+      let o = opts () in
+      ignore (quiet (Docker.down_argv o));
+      Util.log_info "removed %s and %s" o.name (Docker.proxy_name o)
+  | `Up ->
+      let o = opts () in
+      if running o o.name then begin
+        Util.log_info "%s is already running" o.name;
+        if !detach || not (Unix.isatty Unix.stdin) then exit 0 else open_shell o
+      end;
+      ensure_image o;
+      check_image o;
+      (* A stopped cage or proxy from an earlier session holds the names. *)
+      ignore (quiet (Docker.down_argv o));
+      let p = Boot.prepare_host_paths p in
+      let s = Docker.session_dir o in
+      stage_cage ~extra_env:(d.d_env @ !extra_env) ~backend:Render.Docker
+        ~source:(Resolver.Override path) ~s p;
+      (* Proxy-only files out of the cage's etc/; see Docker.proxy_only. *)
+      Util.rm_rf (s ^ "/proxy");
+      Util.mkdir_p ~perm:0o700 (s ^ "/proxy");
+      List.iter
+        (fun f ->
+          let src = s ^ "/etc/" ^ f in
+          if Sys.file_exists src then Sys.rename src (s ^ "/proxy/" ^ f))
+        Docker.proxy_only;
+      if not as_root then begin
+        Util.write_file ~perm:0o644 (s ^ "/passwd") (Docker.passwd p o);
+        Util.write_file ~perm:0o644 (s ^ "/group") (Docker.group p o)
+      end;
+      List.iter (fun f -> try Sys.remove (s ^ "/run/" ^ f) with Sys_error _ -> ()) [ "ready"; "egress.sock" ];
+      if not o.limits then
+        Util.log_info "rootless %s on cgroup v1: no CPU or memory limits for the cage" rt;
+      let logs n () = ignore (run ((rt :: o.runtime_args) @ [ "logs"; "--tail"; "20"; n ])) in
+      let fail_down () = ignore (quiet (Docker.down_argv o)) in
+      if Apptainer.fenced p then begin
+        if run_noout (Docker.proxy_argv p o) <> 0 then begin
+          Util.log_error "could not start the egress proxy (%s's error above)" rt;
+          fail_down ();
+          exit 1
+        end;
+        wait_for "the egress proxy"
+          ~cond:(fun () -> Sys.file_exists (s ^ "/run/egress.sock"))
+          ~alive:(fun () -> running o (Docker.proxy_name o))
+          ~secs:30. ~on_fail:(fun () -> logs (Docker.proxy_name o) (); fail_down ())
+      end;
+      if run_noout (Docker.cage_argv ~is_file p o) <> 0 then begin
+        Util.log_error "could not start the cage (%s's error above)" rt;
+        fail_down ();
+        exit 1
+      end;
+      Util.log_info "%s: waiting for the session (startup commands run first)" o.name;
+      wait_for "the cage"
+        ~cond:(fun () -> Sys.file_exists (s ^ "/run/ready"))
+        ~alive:(fun () -> running o o.name)
+        ~secs:3600. ~on_fail:(fun () -> logs o.name ());
+      (match Util.read_file_opt (s ^ "/run/ready") with
+       | Some r when String.trim r = "ok" -> ()
+       | _ ->
+           Util.log_error "session startup failed; see ~/.vm-launcher/startup.log in %s/home" s;
+           exit 1);
+      let hint = Printf.sprintf "%s docker --policy %s shell" Sys.executable_name (Filename.quote path) in
+      if !detach || not (Unix.isatty Unix.stdin) then begin
+        Util.log_info "%s is ready. Shell: %s" o.name hint;
+        Util.log_info "  stop: %s docker --policy %s down" Sys.executable_name (Filename.quote path)
+      end
+      else begin
+        Util.log_info "%s is ready; leaving this shell leaves it running. Later: %s" o.name hint;
+        open_shell o
+      end
+
 let dispatch_subcommand () =
   if Array.length Sys.argv >= 2 then
     let arg1 = Sys.argv.(1) in
@@ -1082,6 +1434,7 @@ let dispatch_subcommand () =
                ~xdg_state_home:(xdg_state_home ()) ~state_base ())
       | "clean" -> do_clean (subcommand_args ())
       | "apptainer" -> do_apptainer (subcommand_args ()); exit 0
+      | "docker" -> do_docker (subcommand_args ()); exit 0
       | "help" | "h" -> print_help_and_exit ()
       | s ->
           Util.log_error

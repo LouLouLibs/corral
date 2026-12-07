@@ -86,6 +86,23 @@ let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
     exclude = []; exclude_launch_node = true; binds = []; site_env = [] }
 
+type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
+type docker_user = User_auto | User_host | User_root
+
+type docker = {
+  d_image : string option;
+  d_archive : string option;
+  d_runtime : docker_runtime;
+  d_runtime_args : string list;
+  d_user : docker_user;
+  d_binds : apptainer_bind list;
+  d_env : (string * string) list;
+}
+
+let no_docker =
+  { d_image = None; d_archive = None; d_runtime = Runtime_auto; d_runtime_args = [];
+    d_user = User_auto; d_binds = []; d_env = [] }
+
 type guest = {
   hostname : string option;
   username : string option;
@@ -186,6 +203,7 @@ type t = {
   startup : startup;
   guest : guest;
   apptainer : apptainer;
+  docker : docker;
 }
 
 (* Parser. Internal exception → top-level result; gives us cheap
@@ -393,10 +411,10 @@ let parse_env_object what j =
         kvs
   | j' -> fail "%s: expected object, got %s" what (Yojson.Safe.to_string j')
 
-let parse_apptainer_bind j =
+let parse_apptainer_bind ?(section = "apptainer") j =
   let abs what x =
     if String.length x = 0 || x.[0] <> '/' then
-      fail "apptainer.binds: %s must be an absolute path, got %S" what x
+      fail "%s.binds: %s must be an absolute path, got %S" section what x
   in
   let src = in_field "source" must_string j in
   abs "source" src;
@@ -422,6 +440,26 @@ let parse_apptainer j =
       in_field_or "slurm" true (fun s -> in_field_or "excludeLaunchNode" true must_bool s) j;
     binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
+  }
+
+let parse_docker j =
+  let enum what ok j' =
+    let v = match j' with `String s -> s | _ -> fail "docker.%s: expected a string" what in
+    match List.assoc_opt (if String.length v > 0 && v.[0] = '\'' then String.sub v 1 (String.length v - 1) else v) ok with
+    | Some x -> x
+    | None -> fail "docker.%s: unknown value %S" what v
+  in
+  {
+    d_image = opt_str (in_field_or "image" "" must_string j);
+    d_archive = opt_str (in_field_or "archive" "" must_string j);
+    d_runtime =
+      in_field_or "runtime" Runtime_auto
+        (enum "runtime" [ "auto", Runtime_auto; "docker", Runtime_docker; "podman", Runtime_podman ]) j;
+    d_runtime_args = in_field_or "runtimeArgs" [] string_list j;
+    d_user = in_field_or "user" User_auto (enum "user" [ "auto", User_auto; "host", User_host; "root", User_root ]) j;
+    d_binds =
+      in_field_or "binds" [] (fun j' -> List.map (parse_apptainer_bind ~section:"docker") (must_list j')) j;
+    d_env = in_field_or "env" [] (parse_env_object "docker.env") j;
   }
 
 let parse_guest j =
@@ -632,6 +670,8 @@ let parse_policy j =
         { hostname = None; username = None } parse_guest j;
     (* Only the apptainer backend reads it; a microVM policy has none. *)
     apptainer = in_field_or "apptainer" no_apptainer parse_apptainer j;
+    (* Only the docker backend reads it. *)
+    docker = in_field_or "docker" no_docker parse_docker j;
   }
 
 (* Every agent in the session, default first. The order is load-bearing:
@@ -744,6 +784,27 @@ let json_of_apptainer (a : apptainer) =
       "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
     ]
 
+let json_of_docker (d : docker) =
+  let s = json_of_opt_str in
+  `Assoc
+    [
+      "image", s d.d_image;
+      "archive", s d.d_archive;
+      "runtime",
+      `String (match d.d_runtime with Runtime_auto -> "auto" | Runtime_docker -> "docker" | Runtime_podman -> "podman");
+      "runtimeArgs", json_of_string_list d.d_runtime_args;
+      "user", `String (match d.d_user with User_auto -> "auto" | User_host -> "host" | User_root -> "root");
+      "binds",
+      `List
+        (List.map
+           (fun (b : apptainer_bind) ->
+             `Assoc
+               [ "source", `String b.src; "target", `String b.dst;
+                 "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
+           d.d_binds);
+      "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) d.d_env);
+    ]
+
 let json_of_on_failure = function
   | On_failure_warn -> `String "warn"
   | On_failure_block -> `String "block"
@@ -838,4 +899,5 @@ let to_json t =
       "guest", json_of_guest t.guest;
     ]
     (* Left out when empty, so a microVM policy's JSON is unchanged. *)
-    @ (if t.apptainer = no_apptainer then [] else [ "apptainer", json_of_apptainer t.apptainer ]))
+    @ (if t.apptainer = no_apptainer then [] else [ "apptainer", json_of_apptainer t.apptainer ])
+    @ (if t.docker = no_docker then [] else [ "docker", json_of_docker t.docker ]))

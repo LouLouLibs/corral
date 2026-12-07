@@ -18,15 +18,15 @@
 
 ## Two backends, one policy
 
-| | **Part 1 · the microVM** | **Part 2 · the container** |
-|---|---|---|
-| Where | a NixOS host with KVM | a Slurm cluster with Apptainer |
-| Boundary | a guest kernel (cloud-hypervisor) | user namespaces |
-| Tools | built per policy, at launch | fixed in an image built by Nix (`mkImage`) |
-| Session | lives until `vm-launcher down` | a Slurm job: lives until its time limit |
-| Docs | [getting started](docs/getting-started.md) | [Apptainer on Slurm](docs/container/index.md) |
+| | **Part 1 · the microVM** | **Part 2 · Apptainer** | **Part 3 · Docker or Podman** |
+|---|---|---|---|
+| Where | a NixOS host with KVM | a Slurm cluster | any Linux machine with Docker or Podman |
+| Boundary | a guest kernel (cloud-hypervisor) | user namespaces | namespaces, seccomp, no capabilities |
+| Tools | built per policy, at launch | fixed in an image built by Nix (`mkImage`) | the same image |
+| Session | lives until `vm-launcher down` | a Slurm job: until its time limit | until `vm-launcher docker … down` |
+| Docs | [getting started](docs/getting-started.md) | [Apptainer on Slurm](docs/container/index.md) | [Docker or Podman](docs/docker/index.md) |
 
-The same `envs/vm/microvm.ncl` drives both. On a cluster, a small host file merges in what only that cluster needs:
+The same `envs/vm/microvm.ncl` drives all three. On a cluster, a small host file merges in what only that cluster needs:
 
 ```nickel
 # envs/vm/apptainer.ncl
@@ -45,6 +45,14 @@ vm-launcher apptainer --policy envs/vm/apptainer.ncl shell      # another shell,
 ```
 
 The job avoids the node you launch it from (an interactive desktop job, say) unless you pass `--no-exclude-launch-node`.
+
+On a workstation, the same image runs under Docker or Podman, with a `docker` section in the host file:
+
+```bash
+vm-launcher docker --policy envs/vm/docker.ncl up      # proxy + cage, wait, open a shell
+vm-launcher docker --policy envs/vm/docker.ncl shell   # another shell
+vm-launcher docker --policy envs/vm/docker.ncl down
+```
 
 ## The microVM
 

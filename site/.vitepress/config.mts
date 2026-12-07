@@ -51,7 +51,7 @@ export default defineConfig({
     logo: '/corral-mark.svg',
     nav: [
       { text: 'microVM', link: '/getting-started', activeMatch: '^/(getting-started|running|network|credentials|connectors|inside-the-vm|troubleshooting)' },
-      { text: 'Container', link: '/container/', activeMatch: '^/container/' },
+      { text: 'Container', link: '/container/', activeMatch: '^/(container|docker)/' },
       { text: 'Reference', link: '/policies', activeMatch: '^/(policies|cli|contract)' },
       { text: 'Development', link: '/dev/architecture', activeMatch: '^/dev/' },
       { text: `v${version}`, items: [{ text: 'Source on GitHub', link: repo }] },
@@ -75,6 +75,12 @@ export default defineConfig({
           { text: 'Apptainer on Slurm', link: '/container/' },
           { text: 'Running on Slurm', link: '/container/running' },
           { text: 'Inside the container', link: '/container/inside' },
+        ],
+      },
+      {
+        text: 'Part 3 · Docker or Podman',
+        items: [
+          { text: 'Docker or Podman', link: '/docker/' },
         ],
       },
       {

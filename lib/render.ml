@@ -3,10 +3,10 @@ let egress_hosts (p : Policy.t) =
 
 (* Rendered per agent: a two-agent VM gets a CLAUDE.md and an AGENTS.md,
    each written from the point of view of the agent that will read it. *)
-type backend = Microvm | Apptainer
+type backend = Microvm | Apptainer | Docker
 
 let instructions ?(backend = Microvm) ~(agent : Policy.agent) (p : Policy.t) =
-  let ct = backend = Apptainer in
+  let ct = backend <> Microvm in
   let basename = Filename.basename p.project in
   let egress_list = String.concat ", " p.egress.hosts in
   let julia_env = p.julia.env in
@@ -27,7 +27,14 @@ let instructions ?(backend = Microvm) ~(agent : Policy.agent) (p : Policy.t) =
   Buffer.add_string buf
     (Printf.sprintf "# vm-launcher session (%s)\n\n" basename);
   Buffer.add_string buf
-    (if ct then
+    (if backend = Docker then
+       {|You are running inside a Docker/Podman container (vm-launcher) on this
+machine. Some context that applies to this session specifically:
+
+## Tools and conventions
+
+|}
+     else if ct then
        {|You are running inside an Apptainer container (vm-launcher), in a Slurm
 job on a shared cluster. Some context that applies to this session
 specifically:
@@ -122,9 +129,15 @@ The proxy log is at `/var/log/tinyproxy.log`.
        config_dir command);
   Buffer.add_string buf
     (if ct then
-       {|- `$HOME` persists across sessions (it lives in the session's state dir
+       (if backend = Docker then
+          {|- `$HOME` persists across sessions (it lives in the session's state dir
+  on the host). `/tmp` is a tmpfs, wiped when the container stops. The rest
+  of the filesystem is the read-only image.|}
+        else
+          {|- `$HOME` persists across sessions (it lives in the session's state dir
   on the host). `/tmp` is on the node's local disk and is wiped when the
-  job ends. The rest of the filesystem is the read-only image.
+  job ends. The rest of the filesystem is the read-only image.|})
+       ^ {|
 
 ## What NOT to do
 
@@ -167,4 +180,16 @@ The proxy log is at `/var/log/tinyproxy.log`.
           && text.[String.length text - 1] <> '\n'
        then Buffer.add_char buf '\n'
    | _ -> ());
-  Buffer.contents buf
+  let s = Buffer.contents buf in
+  if backend = Docker then
+    let sub = "vm-launcher apptainer --policy" and by = "vm-launcher docker --policy" in
+    let n = String.length sub in
+    let b = Buffer.create (String.length s) in
+    let rec go i =
+      if i > String.length s - n then Buffer.add_string b (String.sub s i (String.length s - i))
+      else if String.sub s i n = sub then (Buffer.add_string b by; go (i + n))
+      else (Buffer.add_char b s.[i]; go (i + 1))
+    in
+    go 0;
+    Buffer.contents b
+  else s
