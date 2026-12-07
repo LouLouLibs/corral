@@ -41,7 +41,7 @@ let binds ?is_file (p : Policy.t) o =
   let s = session_dir o in
   let ao : Apptainer.opts =
     { image = o.image; state_dir = o.state_dir; instance = o.name; project = o.project;
-      time = None; partition = None; account = None; gpu = None; exclude = [];
+      time = None; partition = None; account = None; gpu = None; exclude = []; job_name = None;
       extra_binds = [] }
   in
   let users =

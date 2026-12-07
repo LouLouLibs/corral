@@ -27,6 +27,7 @@ type opts = {
   gpu : string option;
       (** [sbatch --gres] value (e.g. ["gpu:1"]). Also turns on [--nv]. *)
   exclude : string list;  (** [sbatch --exclude]; [[]] = none. *)
+  job_name : string option;  (** [sbatch --job-name]; [None] = [instance]. *)
   extra_binds : bind list;
       (** Site binds from [--bind], mounted last (e.g. the target of a
           symlink in the project that points outside it). *)

@@ -53,6 +53,7 @@ job; see [Running on Slurm](container/running.md). `corral apptainer
 | `--project DIR` | Host dir bound at `/work`; default the policy's `project` if it exists here. |
 | `--time`, `--partition`, `--account` | Passed to `sbatch`; override `apptainer.slurm`. |
 | `--gpu GRES` | `sbatch --gres`; also adds `--nv`. |
+| `--job-name NAME` | `sbatch --job-name`; overrides `apptainer.slurm.jobName` (default `corral-<guest.hostname>`). |
 | `--exclude NODES` | `sbatch --exclude`, comma-separated; added to `apptainer.slurm.exclude`. |
 | `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
 | `--print-policy` | Print the policy as JSON, exported through this binary's contract: what `mkImage { policy = …; }` builds from. |

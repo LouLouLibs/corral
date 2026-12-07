@@ -322,6 +322,9 @@
         # Also exclude the node --submit runs on, when it is a Slurm node
         # (say, an interactive desktop job's), so the cage gets its own.
         excludeLaunchNode | Bool | default = true,
+        # The Slurm job name, as squeue and sacct show it. "" =
+        # corral-<guest.hostname>.
+        jobName | String | default = "",
       } | default = {},
       # Host paths bound into the cage, after the project and before
       # --bind. Absolute paths; target "" = same path as source. An

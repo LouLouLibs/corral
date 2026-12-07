@@ -616,6 +616,8 @@ Options (each overrides the policy's apptainer section):
   --time T  --partition P  --account A
                      passed to sbatch
   --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
+  --job-name NAME    sbatch --job-name (else slurm.jobName, else
+                     corral-<guest.hostname>)
   --exclude NODES    sbatch --exclude, comma-separated; added to the
                      policy's slurm.exclude
   --no-exclude-launch-node
@@ -783,7 +785,7 @@ let do_apptainer args =
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
-  and ignore_mismatch = ref false in
+  and ignore_mismatch = ref false and job_name = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -801,6 +803,7 @@ let do_apptainer args =
         exclude := !exclude @ List.filter (( <> ) "") (String.split_on_char ',' v);
         parse r
     | "--no-exclude-launch-node" :: r -> exclude_launch_node := Some false; parse r
+    | "--job-name" :: v :: r -> job_name := Some v; parse r
     | "--egress" :: v :: r ->
         (egress :=
            match v with
@@ -924,6 +927,7 @@ let do_apptainer args =
       time = !time |? a.time; partition = !partition |? a.partition;
       account = !account |? a.account; gpu = !gpu |? a.gpu;
       exclude = (match !mode with `Attach _ | `Shell | `Print_policy -> [] | _ -> Lazy.force exclude);
+      job_name = !job_name |? a.job_name;
       extra_binds = policy_binds @ !extra }
   in
   let s = state_dir ^ "/apptainer" in

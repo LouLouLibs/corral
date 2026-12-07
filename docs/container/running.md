@@ -32,7 +32,7 @@ scancel <jobid>                                                          # stop 
 
 Run one session per policy at a time: a second `--submit` shares the first
 one's state dir and instance name. Wait until `squeue` no longer lists the
-job (its name is `corral-<hostname>`) before starting the next.
+job (`slurm.jobName`, else `corral-<hostname>`) before starting the next.
 
 ## Host settings: the `apptainer` section
 
@@ -53,6 +53,7 @@ shared policy as it is and merge the section in from a host file next to it:
       time = "08:00:00",
       exclude = [],               # nodes to avoid, e.g. ["node07"]
       excludeLaunchNode = true,   # the default; see below
+      jobName = "corral-myproject",  # as squeue shows it; "" = corral-<hostname>
     },
     binds = [
       { source = "/scratch/julia-depots" },
@@ -68,7 +69,9 @@ shared policy as it is and merge the section in from a host file next to it:
 - **`image`**: else `--image`, else `$CORRAL_IMAGE`. `--image` wins.
 - **`slurm`**: `account`, `partition`, `time`, `gpu` (`--gres`, also
   `--nv`). Empty means the cluster's default; each flag of the same name
-  wins. `exclude` and `excludeLaunchNode` are below.
+  wins. `jobName` (and `--job-name`) names the job in `squeue` and
+  `sacct`; the default is `corral-<guest.hostname>`. `exclude` and
+  `excludeLaunchNode` are below.
 - **`binds`**: absolute paths, `target` defaults to `source`. They come after
   the policy's own binds and before `--bind`. An `optional` bind whose
   source is missing is skipped with a note instead of failing the start.

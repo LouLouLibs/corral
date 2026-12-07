@@ -10,6 +10,7 @@ type opts = {
   account : string option;
   gpu : string option;
   exclude : string list;
+  job_name : string option;
   extra_binds : bind list;
 }
 
@@ -347,7 +348,7 @@ let job_script ?is_file (p : Policy.t) o =
   let line fmt = Printf.ksprintf (fun s -> add s; add "\n") fmt in
   let s = session_dir o in
   line "#!/bin/bash";
-  line "#SBATCH --job-name=%s" o.instance;
+  line "#SBATCH --job-name=%s" (Option.value o.job_name ~default:o.instance);
   line "#SBATCH --nodes=1 --ntasks=1 --cpus-per-task=%d" p.resources.vcpu;
   line "#SBATCH --mem=%dM" p.resources.mem_mb;
   Option.iter (line "#SBATCH --time=%s") o.time;

@@ -91,6 +91,7 @@ them in a host file that merges into the shared policy. See
 | `apptainer.slurm.gpu` | string | `""` | `sbatch --gres` (e.g. `gpu:1`); also adds `--nv`. |
 | `apptainer.slurm.exclude` | [string] | `[]` | Nodes the job must not land on (`sbatch --exclude`). |
 | `apptainer.slurm.excludeLaunchNode` | bool | `true` | Also exclude the node `--submit` runs on, when it is a Slurm node. |
+| `apptainer.slurm.jobName` | string | `""` | `sbatch --job-name`; `""` = `corral-<guest.hostname>`. |
 | `apptainer.binds` | [{`source`, `target`, `readOnly`, `optional`}] | `[]` | Host paths bound into the cage, absolute; `target` `""` = `source`. A missing `optional` source is skipped. |
 | `apptainer.env` | {name: string} | `{}` | Exported in the login profile after `env`, before `--env`. |
 

@@ -40,7 +40,7 @@ let policy ?(mode = Policy.Allowlist) () =
 let opts ?gpu ?(exclude = []) ?(extra_binds = []) () : Apptainer.opts =
   { image = "/images/tools.sif"; state_dir = "/state/myproject";
     instance = "corral-myhost"; project = "/data/myproject"; time = Some "1-00:00:00";
-    partition = Some "small"; account = None; gpu; exclude; extra_binds }
+    partition = Some "small"; account = None; gpu; exclude; job_name = None; extra_binds }
 
 let bash_n label script =
   let f = Filename.temp_file "apptainer-test" ".sh" in
@@ -223,7 +223,8 @@ let test_policy_section () =
   let j =
     with_section
       {|{ "image": "/i.sif", "slurm": { "account": "a", "partition": "", "time": "1:00:00", "gpu": "",
-                                    "exclude": [ "n1", "" ], "excludeLaunchNode": false },
+                                    "exclude": [ "n1", "" ], "excludeLaunchNode": false,
+                                    "jobName": "corral-myproj" },
           "binds": [ { "source": "/c", "target": "", "readOnly": true, "optional": false },
                      { "source": "/s", "target": "/opt/s", "readOnly": false, "optional": true } ],
           "env": { "SITE": "x" } }|}
@@ -238,6 +239,10 @@ let test_policy_section () =
      | _ -> false);
   check "env" (a.site_env = [ ("SITE", "x") ]);
   check "exclude, empty names dropped" (a.exclude = [ "n1" ] && not a.exclude_launch_node);
+  check "job name" (a.job_name = Some "corral-myproj");
+  check "job name in the header, else the instance"
+    (contains "#SBATCH --job-name=corral-myproj\n" (Apptainer.job_script p { (opts ()) with job_name = Some "corral-myproj" })
+     && contains "#SBATCH --job-name=corral-myhost\n" (Apptainer.job_script p (opts ())));
   check "exclude in the job header"
     (let j = Apptainer.job_script p (opts ~exclude:[ "n1"; "n2" ] ()) in
      contains "#SBATCH --exclude=n1,n2" j
