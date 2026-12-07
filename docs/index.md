@@ -28,17 +28,18 @@ wires up the shares and the egress fence, and drops you at a shell inside.
 
 ## Two backends, one policy
 
-| | Part 1 · [The microVM](getting-started.md) | Part 2 · [The container](container/index.md) |
-|---|---|---|
-| Where | a NixOS host with KVM | a Slurm cluster with Apptainer |
-| Boundary | a guest kernel (cloud-hypervisor) | user namespaces |
-| Tools | built per policy, at launch | fixed in an image built by Nix |
-| Session | lives until `vm-launcher down` | a Slurm job: lives until its time limit |
-| Start | `vm-launcher` | `vm-launcher apptainer --policy … --submit` |
+| | Part 1 · [The microVM](getting-started.md) | Part 2 · [Apptainer](container/index.md) | Part 3 · [Docker or Podman](docker/index.md) |
+|---|---|---|---|
+| Where | a NixOS host with KVM | a Slurm cluster | any Linux machine with Docker or Podman |
+| Boundary | a guest kernel (cloud-hypervisor) | user namespaces | namespaces, seccomp, no capabilities |
+| Tools | built per policy, at launch | fixed in an image built by Nix | the same image |
+| Session | lives until `vm-launcher down` | a Slurm job: until its time limit | until `vm-launcher docker … down` |
+| Start | `vm-launcher` | `vm-launcher apptainer --policy … --submit` | `vm-launcher docker --policy … up` |
 
-The same `envs/vm/microvm.ncl` drives both. A cluster adds a small host
-file with its own settings (image, account, partition, nodes to avoid);
-see [Running on Slurm](container/running.md).
+The same `envs/vm/microvm.ncl` drives all three. A cluster or a
+workstation adds a small host file with its own settings (image, account,
+partition, runtime); see [Running on Slurm](container/running.md) and
+[Docker or Podman](docker/index.md).
 
 New here? Start with [Getting started](getting-started.md) for a microVM,
 or [Apptainer on Slurm](container/index.md) for a cluster.

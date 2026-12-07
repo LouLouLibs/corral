@@ -63,8 +63,8 @@ let julia_in_tools (p : Policy.t) =
 
 (* --- binds --------------------------------------------------------- *)
 
-let binds ?(is_file = fun _ -> false) (p : Policy.t) o =
-  let s = session_dir o in
+let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
+  let s = match session with Some s -> s | None -> session_dir o in
   let work_ro = p.work.default = Policy.Ro in
   let work = { src = o.project; dst = "/work"; ro = work_ro } in
   let carve =
@@ -330,6 +330,14 @@ EOF
 
 (* --- job.sh ---------------------------------------------------------- *)
 
+let proxy_args p =
+  [ "--listen"; "unix:" ^ sock;
+    "--egress-hosts"; etc ^ "/egress-hosts";
+    "--proxy-ca-cert"; etc ^ "/proxy-ca.pem";
+    "--proxy-ca-key"; etc ^ "/proxy-ca-key.pem";
+    "--proxy-auth-config"; etc ^ "/proxy-auth.conf" ]
+  @ if has_proxy_secrets p then [ "--secret-dir"; etc ^ "/proxy-secrets" ] else []
+
 let common_flags =
   [ "--containall"; "--cleanenv"; "--no-mount"; "bind-paths,cwd" ]
 
@@ -368,14 +376,7 @@ let job_script ?is_file (p : Policy.t) o =
     line "";
     line "# Host side of the fence: the allowlisting proxy, with the host's";
     line "# network, reachable only through a socket in a 0700 dir.";
-    let proxy_args =
-      [ "--listen"; "unix:" ^ sock;
-        "--egress-hosts"; etc ^ "/egress-hosts";
-        "--proxy-ca-cert"; etc ^ "/proxy-ca.pem";
-        "--proxy-ca-key"; etc ^ "/proxy-ca-key.pem";
-        "--proxy-auth-config"; etc ^ "/proxy-auth.conf" ]
-      @ if has_proxy_secrets p then [ "--secret-dir"; etc ^ "/proxy-secrets" ] else []
-    in
+    let proxy_args = proxy_args p in
     (* --no-mount bind-paths also drops the site's resolv.conf and hosts
        (they come in as configured bind paths), which leaves the proxy
        unable to resolve anything: bind the host's own. *)

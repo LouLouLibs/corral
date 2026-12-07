@@ -94,6 +94,19 @@ them in a host file that merges into the shared policy. See
 | `apptainer.binds` | [{`source`, `target`, `readOnly`, `optional`}] | `[]` | Host paths bound into the cage, absolute; `target` `""` = `source`. A missing `optional` source is skipped. |
 | `apptainer.env` | {name: string} | `{}` | Exported in the login profile after `env`, before `--env`. |
 
+## Docker host settings
+
+Read only by `vm-launcher docker`. See [Docker or Podman](docker/index.md).
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `docker.image` | string | `""` | Image reference (`name:tag`). `""` → `--image` or `$VM_LAUNCHER_IMAGE`. |
+| `docker.archive` | string | `""` | Docker archive loaded when the image is not in the store yet. |
+| `docker.runtime` | `'auto` \| `'docker` \| `'podman` | `'auto` | `'auto` = podman if on `PATH`, else docker. |
+| `docker.runtimeArgs` | [string] | `[]` | Global flags before every runtime command (e.g. Podman's `--root`). |
+| `docker.user` | `'auto` \| `'host` \| `'root` | `'auto` | Who the cage runs as; see [the table](docker/index.md#who-the-cage-runs-as). |
+| `docker.binds`, `docker.env` | as `apptainer.*` | `[]`, `{}` | Host binds and login-profile values. |
+
 ## Agents
 
 `agent` is the default agent; `extraAgents` adds more to the same VM. Both take

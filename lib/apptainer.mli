@@ -51,7 +51,7 @@ val with_host_configs : home:string -> Policy.t -> Policy.t
     staging path uses [Boot.prepare_host_paths], which also creates the
     directories so their binds do not fail. *)
 
-val binds : ?is_file:(string -> bool) -> Policy.t -> opts -> bind list
+val binds : ?is_file:(string -> bool) -> ?session:string -> Policy.t -> opts -> bind list
 (** Every bind of the cage, in mount order (a read-only carve-out comes
     after the share it narrows). [work.hidden] entries are covered by an
     empty read-only dir, or by [/dev/null] where [is_file] says the host
@@ -102,3 +102,23 @@ val image_gaps : Policy.t -> Yojson.Safe.t -> (string list * string list, string
 (** [Ok (tools, r_packages)] the policy needs and the manifest lacks
     (both empty when the image is current); [Error] when the JSON is not
     a manifest. *)
+
+(** {2 Shared with the docker backend} *)
+
+val etc : string
+(** [/etc/vm-launcher] in the cage. *)
+
+val run_dir : string
+(** [/run/vm-launcher]: the ready marker and the egress socket. *)
+
+val sock : string
+(** The egress proxy's socket, under {!run_dir}. *)
+
+val guest_user : Policy.t -> string
+val guest_hostname : Policy.t -> string
+val airgap : Policy.t -> bool
+val has_proxy_secrets : Policy.t -> bool
+
+val proxy_args : Policy.t -> string list
+(** [vm-egress-proxy]'s arguments on the host side of the fence: listen on
+    {!sock}, the allowlist, the CA and proxy-auth files under {!etc}. *)

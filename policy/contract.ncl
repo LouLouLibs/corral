@@ -339,6 +339,37 @@
       env | { _ : String } | default = {},
     } | default = {},
 
+    # Site settings for `vm-launcher docker` (the same cage as a Docker or
+    # Podman container on this machine); the other backends ignore them.
+    # Like `apptainer`, merge them in from a host file.
+    docker | {
+      # Image reference, e.g. "myproject-tools:latest" (mkImage's name:tag).
+      image | String | default = "",
+      # A docker archive (mkImage's output, .tar or .tar.gz) loaded when
+      # `image` is not in the runtime's store yet. "" = it must be there.
+      archive | String | default = "",
+      # 'auto = podman if it is on PATH, else docker.
+      runtime | [| 'auto, 'docker, 'podman |] | default = 'auto,
+      # Global flags before every runtime command, e.g. Podman's
+      # ["--root", "/local/disk/containers"] where the default storage is
+      # on a network filesystem.
+      runtimeArgs | Array String | default = [],
+      # Who the cage runs as: 'host = --user <uid>:<gid> (Docker, or Podman
+      # with subordinate ids); 'root = root in the container, which in
+      # rootless Podman is you on the host; 'auto = 'root for rootless
+      # Podman, 'host otherwise.
+      user | [| 'auto, 'host, 'root |] | default = 'auto,
+      # As apptainer.binds.
+      binds | Array {
+        source | String,
+        target | String | default = "",
+        readOnly | Bool | default = false,
+        optional | Bool | default = false,
+      } | default = [],
+      # As apptainer.env.
+      env | { _ : String } | default = {},
+    } | default = {},
+
     # Julia config. Sets JULIA_PROJECT inside the guest so every julia
     # invocation (Snakefile rules, REPL, scripts) auto-activates the
     # project's centralized env. Sysimage convention: <env>/julia_sysimage.so.

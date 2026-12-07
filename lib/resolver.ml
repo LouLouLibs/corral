@@ -154,6 +154,7 @@ let default_policy ~project =
       startup = { commands = []; tools = []; log_file = None };
       guest = { hostname = None; username = None };
       apptainer = Policy.no_apptainer;
+      docker = Policy.no_docker;
     }
 
 let load ?nickel ~project source =

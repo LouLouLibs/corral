@@ -34,3 +34,9 @@
  (name test_apptainer)
  (libraries vm_launcher_lib yojson)
  (deps (glob_files fixtures/*.json)))
+
+; Docker backend (#24): the runtime argv lists and the policy section.
+(test
+ (name test_docker)
+ (libraries vm_launcher_lib yojson)
+ (deps (glob_files fixtures/*.json)))

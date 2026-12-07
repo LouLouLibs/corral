@@ -9,6 +9,7 @@ vm-launcher ls [--all]
 vm-launcher clean ID… | --exited
 vm-launcher --version | --version-long
 vm-launcher apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | --print-policy)
+vm-launcher docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | --print-policy)
 ```
 
 ## Launching
@@ -59,6 +60,25 @@ job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
 | `--egress MODE` | `fenced` (default), `unfenced` or `airgap`, as for a VM. |
 | `--bind SRC[:DST[:ro]]` | Extra bind, repeatable, after the policy's. |
 | `--env NAME=VALUE` | Exported in the login profile after the policy's `env` and `apptainer.env`. |
+
+## The container: `docker`
+
+`vm-launcher docker` runs the policy as a Docker or Podman container on
+this machine; see [Docker or Podman](docker/index.md). `vm-launcher docker
+--help` prints the full list.
+
+| Flag | Effect |
+|---|---|
+| `--print` | Print the commands `up` runs; stage nothing (the default). |
+| `up` | Stage the session, start the proxy and the cage, wait until ready, open a shell. |
+| `--detach` | With `up`: return once the cage is ready. |
+| `shell` | A login shell in the running cage. |
+| `down` | Stop and remove the cage and its proxy. |
+| `--print-policy` | As for `apptainer`. |
+| `--image REF`, `--archive PATH` | Override `docker.image` / `docker.archive`. |
+| `--runtime docker\|podman` | Override `docker.runtime`. |
+| `--user host\|root` | Override `docker.user`. |
+| `--project`, `--egress`, `--bind`, `--env`, `--ignore-image-mismatch` | As for `apptainer`. |
 
 ## Environment
 

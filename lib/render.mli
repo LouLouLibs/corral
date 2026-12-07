@@ -8,7 +8,7 @@ val egress_hosts : Policy.t -> string
     file at start-up; the order doesn't matter to the proxy but is
     preserved here for human diff-ability. *)
 
-type backend = Microvm | Apptainer
+type backend = Microvm | Apptainer | Docker
 (** Where the session runs: the text describes a microVM or an Apptainer
     container under Slurm. The policy-derived parts are the same. *)
 
