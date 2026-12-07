@@ -8,6 +8,7 @@ corral apptainer --policy envs/vm/apptainer.ncl --submit --detach   # sbatch and
 corral apptainer --policy envs/vm/apptainer.ncl shell               # a shell in the running cage
 corral apptainer --policy envs/vm/apptainer.ncl --attach-to 123456  # inside an allocation you hold
 corral apptainer --policy envs/vm/apptainer.ncl --print             # the job script; stages nothing
+corral apptainer --policy envs/vm/apptainer.ncl sessions            # this project's sessions and their jobs
 scancel <jobid>                                                          # stop it
 ```
 
@@ -119,3 +120,30 @@ launched it from does not end it. `shell` finds the job through
 `$HOME` (`<stateDir>/apptainer/home`) persists across sessions, so an
 agent's login, history and shell config survive a new job; see
 [Inside the container](inside.md#what-persists).
+
+## Several sessions of one project
+
+`--session NAME` runs another session of the same project in its own job,
+for example one per worktree:
+
+```bash
+corral apptainer --policy envs/vm/apptainer.ncl --session east --submit
+corral apptainer --policy envs/vm/apptainer.ncl --session west --submit
+corral apptainer --policy envs/vm/apptainer.ncl --session east shell
+corral apptainer --policy envs/vm/apptainer.ncl sessions
+```
+
+- **What is separate:** each named session has its own job (own CPUs,
+  memory and time limit), instance, fence and `/etc/corral`, under
+  `<stateDir>/apptainer/sessions/NAME/`. The hostname, instance and job
+  name get `-NAME` (`slurm.jobName` too, unless `--job-name` is given),
+  and `$CORRAL_SESSION` is set inside.
+- **What is shared:** `$HOME`, so one agent login serves every session.
+  The startup log is per session: `~/.corral/startup-NAME.log`. Startup
+  commands of sessions that start together run side by side in that home.
+- **What is not narrowed:** every session still mounts the whole project
+  at `/work`. Pick the worktree with `cd`.
+- **Names:** 1 to 24 of `a-z`, `0-9` and `-`, lower-cased. Without
+  `--session` you get the unnamed session, as before. `shell` needs the
+  same `--session` as `--submit`; with none running it lists those that are.
+- Each session is a separate job: count their CPUs together.

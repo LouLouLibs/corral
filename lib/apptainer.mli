@@ -28,6 +28,11 @@ type opts = {
       (** [sbatch --gres] value (e.g. ["gpu:1"]). Also turns on [--nv]. *)
   exclude : string list;  (** [sbatch --exclude]; [[]] = none. *)
   job_name : string option;  (** [sbatch --job-name]; [None] = [instance]. *)
+  session : string option;
+      (** [--session NAME]: a second (third, ...) session of the same
+          project, with its own job, instance, etc/ and run/ under
+          [apptainer/sessions/NAME/]; [home/] stays shared. [None] = the
+          unnamed session, in [apptainer/] itself. *)
   extra_binds : bind list;
       (** Site binds from [--bind], mounted last (e.g. the target of a
           symlink in the project that points outside it). *)
@@ -51,6 +56,22 @@ val with_host_configs : home:string -> Policy.t -> Policy.t
     unless already set, without touching the disk ([--print]). The
     staging path uses [Boot.prepare_host_paths], which also creates the
     directories so their binds do not fail. *)
+
+val session_dir : opts -> string
+(** Where this session's etc/, run/, job.sh and job.id live. *)
+
+val session_dir_of : state_dir:string -> string option -> string
+
+val home_dir : opts -> string
+(** The agent's [$HOME] on the host, shared by every session. *)
+
+val check_session_name : string -> (string, string) result
+(** A [--session] name, lower-cased: 1-24 of [a-z0-9-], no leading or
+    trailing ['-']. It suffixes the hostname, instance and job name. *)
+
+val sessions : state_dir:string -> (string option * string) list
+(** The sessions that have run (a [job.id]): the unnamed one first, then
+    the named ones by name, each with its directory. *)
 
 val binds : ?is_file:(string -> bool) -> ?session:string -> Policy.t -> opts -> bind list
 (** Every bind of the cage, in mount order (a read-only carve-out comes

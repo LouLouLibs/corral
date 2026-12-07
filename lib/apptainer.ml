@@ -11,6 +11,7 @@ type opts = {
   gpu : string option;
   exclude : string list;
   job_name : string option;
+  session : string option;
   extra_binds : bind list;
 }
 
@@ -41,7 +42,40 @@ let sock = run_dir ^ "/egress.sock"
 let proxy_port = 3128
 let ca_bundle = "/tmp/vm-ca-bundle.crt"
 
-let session_dir o = o.state_dir ^ "/apptainer"
+let base_dir ~state_dir = state_dir ^ "/apptainer"
+
+let session_dir_of ~state_dir = function
+  | None -> base_dir ~state_dir
+  | Some n -> base_dir ~state_dir ^ "/sessions/" ^ n
+
+let session_dir o = session_dir_of ~state_dir:o.state_dir o.session
+
+(* One $HOME for every session of a project: one agent login, one
+   history, whichever session it runs in. *)
+let home_dir o = base_dir ~state_dir:o.state_dir ^ "/home"
+
+let check_session_name n =
+  let ok_char c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' in
+  let n = String.lowercase_ascii n in
+  if n = "" || String.length n > 24 then Error "--session: 1 to 24 characters"
+  else if not (String.for_all ok_char n) then
+    Error "--session: letters, digits and '-' only"
+  else if n.[0] = '-' || n.[String.length n - 1] = '-' then
+    Error "--session: must not start or end with '-'"
+  else Ok n
+
+let sessions ~state_dir =
+  let base = base_dir ~state_dir in
+  let named =
+    match Sys.readdir (base ^ "/sessions") with
+    | a -> List.sort compare (Array.to_list a)
+    | exception Sys_error _ -> []
+  in
+  List.filter_map
+    (fun n ->
+      let d = session_dir_of ~state_dir n in
+      if Sys.file_exists (d ^ "/job.id") then Some (n, d) else None)
+    (None :: List.map Option.some named)
 
 let guest_user (p : Policy.t) =
   match p.guest.username with Some u -> u | None -> "corral"
@@ -290,7 +324,7 @@ let init_script (p : Policy.t) =
   let log =
     match p.startup.log_file with
     | Some f -> q f
-    | None -> "\"$HOME/.corral/startup.log\""
+    | None -> "\"$HOME/.corral/startup${CORRAL_SESSION:+-$CORRAL_SESSION}.log\""
   in
   add (Printf.sprintf "log=%s\n" log);
   add "echo \"== $(date -Is) session start\" >> \"$log\"\n";
@@ -399,7 +433,7 @@ let job_script ?is_file (p : Policy.t) o =
     common_flags @ net
     @ (if o.gpu <> None then [ "--nv" ] else [])
     @ [ "--hostname"; guest_hostname p;
-        "--home"; s ^ "/home:" ^ home p ]
+        "--home"; home_dir o ^ ":" ^ home p ]
     (* No --pwd: `instance run` rejects it; init.sh does `cd /work`. *)
   in
   (* /tmp: with --containall Apptainer gives the cage a tmpfs capped by the
