@@ -1156,8 +1156,9 @@ let docker_usage =
   {|usage:
   corral docker --policy PATH [OPTIONS] [--print]
   corral docker --policy PATH [OPTIONS] up [--detach]
-  corral docker --policy PATH shell
-  corral docker --policy PATH down
+  corral docker --policy PATH [--session NAME] shell
+  corral docker --policy PATH [--session NAME] down
+  corral docker --policy PATH sessions
   corral docker --policy PATH --print-policy
 
 Run a policy as a Docker or Podman container on this machine.
@@ -1168,6 +1169,11 @@ Run a policy as a Docker or Podman container on this machine.
   --detach           with up: return once it is ready
   shell              a login shell in the running cage
   down               stop and remove the cage and its proxy
+  sessions           list this project's sessions and whether they run
+  --session NAME     a further session of the same project, with its own
+                     containers (e.g. one per worktree). Hostname and
+                     container names get -NAME; $HOME is shared. Give it
+                     to shell and down too.
   --print-policy     the policy as JSON (what mkImage builds from)
 
 The policy's `docker` section carries what only this machine needs:
@@ -1203,7 +1209,8 @@ let do_docker args =
   let policy = ref None and image = ref None and archive = ref None
   and runtime = ref None and user = ref None and project = ref None
   and extra = ref [] and extra_env = ref [] and egress = ref None
-  and mode = ref `Print and detach = ref false and ignore_mismatch = ref false in
+  and mode = ref `Print and detach = ref false and ignore_mismatch = ref false
+  and session = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string docker_usage; exit 2) fmt
   in
@@ -1248,9 +1255,15 @@ let do_docker args =
          | _ -> bad "docker: --env expects NAME=VALUE");
         parse r
     | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
+    | "--session" :: v :: r ->
+        (match Apptainer.check_session_name v with
+         | Ok n -> session := Some n
+         | Error e -> bad "docker: %s" e);
+        parse r
     | "--print" :: r -> mode := `Print; parse r
     | "--print-policy" :: r -> mode := `Print_policy; parse r
     | "--detach" :: r -> detach := true; parse r
+    | "sessions" :: r -> mode := `Sessions; parse r
     | "up" :: r -> mode := `Up; parse r
     | "shell" :: r -> mode := `Shell; parse r
     | "down" :: r -> mode := `Down; parse r
@@ -1289,6 +1302,9 @@ let do_docker args =
         { p with egress = { p.egress with mode = m } }
   in
   let p = fully_resolve { p with project } in
+  let base_hostname = Option.value p.guest.hostname ~default:"session" in
+  let with_session n = match n with Some n -> base_hostname ^ "-" ^ n | None -> base_hostname in
+  let p = { p with guest = { p.guest with hostname = Some (with_session !session) } } in
   let d = p.docker in
   let ( |? ) x y = match x with Some _ -> x | None -> y in
   let on_path prog =
@@ -1353,7 +1369,7 @@ let do_docker args =
     { runtime; runtime_args = d.d_runtime_args; image = image_or_die ();
       state_dir = Option.get p.state_dir; name; project; as_root;
       uid = Unix.getuid (); gid = Unix.getgid ();
-      limits = not (rootless && cgroup_v1);
+      limits = not (rootless && cgroup_v1); session = !session;
       extra_binds = policy_binds @ !extra }
   in
   let run argv =
@@ -1368,9 +1384,20 @@ let do_docker args =
   in
   let exec argv = Unix.execvp (List.hd argv) (Array.of_list argv) in
   let running o n = capture (Docker.running_argv o n) = Some "true" in
+  let state_dir = Option.get p.state_dir in
+  let session_flag = match !session with Some n -> " --session " ^ n | None -> "" in
   let open_shell o =
     if not (running o o.name) then begin
-      Util.log_error "no running cage %s (start it with `up`)" o.name;
+      let others =
+        List.filter_map
+          (fun n ->
+            if running o ("corral-" ^ with_session n) then
+              Some (match n with Some n -> "--session " ^ n | None -> "(unnamed)")
+            else None)
+          (Docker.sessions ~state_dir)
+      in
+      Util.log_error "no running cage %s (start it with `up`)%s" o.name
+        (if others = [] then "" else "; running: " ^ String.concat ", " others);
       exit 1
     end;
     exec (Docker.shell_argv ~tty:(Unix.isatty Unix.stdin) o)
@@ -1423,6 +1450,23 @@ let do_docker args =
   | `Print_policy -> assert false
   | `Print -> print_string (Docker.script ~is_file p (opts ()))
   | `Shell -> open_shell (opts ())
+  | `Sessions ->
+      (* Needs no image: only container names and states. *)
+      let o =
+        { Docker.runtime; runtime_args = d.d_runtime_args; image = ""; state_dir; name; project;
+          as_root; uid = 0; gid = 0; limits = false; session = None; extra_binds = [] }
+      in
+      (match Docker.sessions ~state_dir with
+       | [] -> Util.log_info "no sessions under %s" (Docker.session_dir_of ~state_dir None)
+       | l ->
+           Printf.printf "%-26s %-40s %s\n" "SESSION" "CONTAINER" "STATE";
+           List.iter
+             (fun n ->
+               let c = "corral-" ^ with_session n in
+               Printf.printf "%-26s %-40s %s\n"
+                 (match n with Some n -> n | None -> "(unnamed)")
+                 c (if running o c then "running" else "stopped"))
+             l)
   | `Down ->
       let o = opts () in
       ignore (quiet (Docker.down_argv o));
@@ -1439,8 +1483,9 @@ let do_docker args =
       ignore (quiet (Docker.down_argv o));
       let p = Boot.prepare_host_paths p in
       let s = Docker.session_dir o in
-      stage_cage ~extra_env:(d.d_env @ !extra_env) ~backend:Render.Docker
-        ~source:(Resolver.Override path) ~s p;
+      let session_env = match !session with Some n -> [ ("CORRAL_SESSION", n) ] | None -> [] in
+      stage_cage ~extra_env:(d.d_env @ !extra_env @ session_env) ~home:(Docker.home_dir o)
+        ~backend:Render.Docker ~source:(Resolver.Override path) ~s p;
       (* Proxy-only files out of the cage's etc/; see Docker.proxy_only. *)
       Util.rm_rf (s ^ "/proxy");
       Util.mkdir_p ~perm:0o700 (s ^ "/proxy");
@@ -1482,12 +1527,16 @@ let do_docker args =
       (match Util.read_file_opt (s ^ "/run/ready") with
        | Some r when String.trim r = "ok" -> ()
        | _ ->
-           Util.log_error "session startup failed; see ~/.corral/startup.log in %s/home" s;
+           Util.log_error "session startup failed; see ~/.corral/startup%s.log in %s"
+             (match !session with Some n -> "-" ^ n | None -> "") (Docker.home_dir o);
            exit 1);
-      let hint = Printf.sprintf "%s docker --policy %s shell" Sys.executable_name (Filename.quote path) in
+      let hint =
+        Printf.sprintf "%s docker --policy %s%s shell" Sys.executable_name (Filename.quote path) session_flag
+      in
       if !detach || not (Unix.isatty Unix.stdin) then begin
         Util.log_info "%s is ready. Shell: %s" o.name hint;
-        Util.log_info "  stop: %s docker --policy %s down" Sys.executable_name (Filename.quote path)
+        Util.log_info "  stop: %s docker --policy %s%s down" Sys.executable_name (Filename.quote path)
+          session_flag
       end
       else begin
         Util.log_info "%s is ready; leaving this shell leaves it running. Later: %s" o.name hint;

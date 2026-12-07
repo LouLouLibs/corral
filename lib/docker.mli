@@ -6,7 +6,10 @@
       proxy CA and allowlist), bound read-only at [/etc/corral];
     - [run/]: the ready marker and the egress socket, shared by the proxy
       and the cage;
-    - [home/]: the cage's [$HOME], persistent across sessions;
+    - [home/]: the cage's [$HOME], persistent across sessions and shared
+      by named ones;
+    - [sessions/NAME/]: a [--session NAME]'s etc/, run/, proxy/, passwd
+      and group;
     - [passwd], [group]: name the host uid in ['host] user mode.
 
     Fenced, the proxy container has the host's network ([--network host])
@@ -31,10 +34,22 @@ type opts = {
   limits : bool;
       (** [--cpus] and [--memory] from [resources]; off where the runtime
           cannot set them (rootless Podman on cgroup v1) *)
+  session : string option;
+      (** [--session NAME]: its own etc/, run/ and containers under
+          [docker/sessions/NAME/]; [home/] stays shared. *)
   extra_binds : Apptainer.bind list;
 }
 
 val session_dir : opts -> string
+val session_dir_of : state_dir:string -> string option -> string
+
+val home_dir : opts -> string
+(** The cage's [$HOME] on the host, [<stateDir>/docker/home], shared by
+    every session. *)
+
+val sessions : state_dir:string -> string option list
+(** Sessions staged here: the unnamed one first, then by name. *)
+
 val proxy_name : opts -> string
 val runtime_name : runtime -> string
 

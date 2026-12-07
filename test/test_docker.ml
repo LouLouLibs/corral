@@ -27,10 +27,10 @@ let policy ?(mode = Policy.Allowlist) () =
     guest = { hostname = Some "myhost"; username = Some "alice-vm" };
     egress = { p.egress with mode } }
 
-let opts ?(runtime = Docker.Podman) ?(as_root = true) ?(limits = true) () : Docker.opts =
+let opts ?(runtime = Docker.Podman) ?(as_root = true) ?(limits = true) ?session () : Docker.opts =
   { runtime; runtime_args = [ "--root"; "/local/c" ]; image = "tools:latest";
     state_dir = "/state/myproject"; name = "corral-myhost"; project = "/data/myproject";
-    as_root; uid = 1000; gid = 100; limits; extra_binds = [] }
+    as_root; uid = 1000; gid = 100; limits; session; extra_binds = [] }
 
 let test_cage_fenced () =
   let p = policy () and o = opts () in
@@ -113,8 +113,39 @@ let test_policy_section () =
   check "bad runtime rejected"
     (match Policy.of_json (with_section {|{ "runtime": "lxc" }|}) with Ok _ -> false | Error _ -> true)
 
+(* --session: etc/, run/ and proxy/ per session; $HOME shared. *)
+let test_session () =
+  let p = policy () in
+  let o = { (opts ~session:"east" ()) with name = "corral-myhost-east" } in
+  let sd = "/state/myproject/docker/sessions/east" in
+  check "session dir" (Docker.session_dir o = sd);
+  check "unnamed session dir" (Docker.session_dir (opts ()) = "/state/myproject/docker");
+  check "home shared" (Docker.home_dir o = "/state/myproject/docker/home");
+  let a = Docker.cage_argv p o in
+  check "etc and run from the session"
+    (List.mem (sd ^ "/etc:/etc/corral:ro") a && List.mem (sd ^ "/run:/run/corral") a);
+  check "home from the shared dir" (List.mem "/state/myproject/docker/home:/home/alice-vm" a);
+  let x = Docker.proxy_argv p o in
+  check "proxy named after the session" (List.mem "corral-myhost-east-proxy" x);
+  check "proxy files from the session" (List.mem (sd ^ "/proxy:/proxy:ro") x);
+  check "down removes this session's containers"
+    (Docker.down_argv o = [ "podman"; "--root"; "/local/c"; "rm"; "-f"; "corral-myhost-east"; "corral-myhost-east-proxy" ])
+
+let test_sessions_listing () =
+  let d = Filename.temp_dir "corral-docker-sessions" "" in
+  let mk sub = ignore (Sys.command ("mkdir -p " ^ Filename.quote (d ^ "/docker" ^ sub ^ "/etc"))) in
+  check "none yet" (Docker.sessions ~state_dir:d = []);
+  mk "/sessions/we"; mk "/sessions/ea";
+  ignore (Sys.command ("mkdir -p " ^ Filename.quote (d ^ "/docker/sessions/never")));
+  check "named only, by name" (Docker.sessions ~state_dir:d = [ Some "ea"; Some "we" ]);
+  mk "";
+  check "unnamed first" (List.hd (Docker.sessions ~state_dir:d) = None);
+  ignore (Sys.command ("rm -rf " ^ Filename.quote d))
+
 let cases =
   [ "cage-fenced", test_cage_fenced;
+    "session", test_session;
+    "sessions-listing", test_sessions_listing;
     "cage-docker-host-user", test_cage_docker_host_user;
     "unfenced-airgap", test_unfenced_airgap;
     "shell-down", test_shell_down;
