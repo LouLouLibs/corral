@@ -11,8 +11,8 @@ val build_tools_expr : flake:string -> tools:string list -> string
     [nixosConfigurations.<attr>.pkgs] (overlay-applied — the same
     pkgs the guest closure actually consumes) and returns the subset
     of [tools] that are not top-level attrs of [pkgs]. The
-    nixosConfiguration attribute defaults to [vmLauncher] and is
-    overridable via [VM_LAUNCHER_NIXOS_CONFIG]. *)
+    nixosConfiguration attribute defaults to [corral] and is
+    overridable via [CORRAL_NIXOS_CONFIG]. *)
 
 val nix_string_escape : string -> string
 (** Pure helper exposed for testing. Wraps [s] in double quotes and

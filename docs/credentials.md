@@ -172,6 +172,6 @@ proxyAuth = [
 The proxy terminates TLS for that host with a per-VM CA and adds the header,
 and the agent only ever sees requests succeed. The secret files are shadowed
 before any agent code runs, and the guest has no `sudo`, so
-`cat /etc/vm-launcher/proxy-secrets/*` is denied even to the agent user.
+`cat /etc/corral/proxy-secrets/*` is denied even to the agent user.
 Proxy-scoped secrets need the proxy, so they do nothing under
 `--egress unfenced` or `airgap` (the launcher warns).

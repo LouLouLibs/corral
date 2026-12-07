@@ -32,7 +32,7 @@ type ca = {
   key : X509.Private_key.t;
 }
 
-let generate_ca ?(common_name = "vm-launcher CA") () =
+let generate_ca ?(common_name = "corral CA") () =
   let key = X509.Private_key.generate `P256 in
   let subject = dn_of_cn common_name in
   let req =

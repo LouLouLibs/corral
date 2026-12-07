@@ -1,4 +1,4 @@
-(* vm-launcher ls — read the global session registry + live state
+(* corral ls — read the global session registry + live state
    dirs and print a table. Keep this module IO-only and printf-driven;
    the logic is mostly plumbing.
 
@@ -8,7 +8,7 @@
          this once, during boot). May outlive the VM.
      - <state_base>/session-<pid>/etc/session-id
          Staged inside each LIVE state dir. We use it to discover
-         which IDs are still running by walking /run/vm-launcher and
+         which IDs are still running by walking /run/corral and
          reading the file back.
 
    Cross-reference: a manifest with no matching live state dir = ran
@@ -20,7 +20,7 @@
 let readdir_opt path =
   try Some (Sys.readdir path) with _ -> None
 
-(* Live state dirs: /run/vm-launcher/session-<pid>/etc/session-id.
+(* Live state dirs: /run/corral/session-<pid>/etc/session-id.
    Return [(pid, session_id)] for every readable entry; skip the
    noise (current-session symlink, half-staged dirs without
    session-id yet, dirs not matching session-<n>). *)
@@ -105,7 +105,7 @@ let process_alive pid =
       true
   | _ -> false
 
-(* Colour only when stdout is a terminal: `vm-launcher ls | grep` and
+(* Colour only when stdout is a terminal: `corral ls | grep` and
    the CLI tests must keep seeing plain text. *)
 let tty = lazy (Unix.isatty Unix.stdout)
 let sgr code s = if Lazy.force tty then "\027[" ^ code ^ "m" ^ s ^ "\027[0m" else s
@@ -372,7 +372,7 @@ let stopped_cell ~state_dir state =
 
 (* Who is attached, and from which terminal.
 
-   Every `vm-launcher attach` execs ssh with
+   Every `corral attach` execs ssh with
    `-o UserKnownHostsFile=<state_dir>/known_hosts` (Ssh.ssh_argv), and
    that path is unique per session — so scanning /proc for it identifies
    this VM's clients exactly, with no ambiguity and no guest round-trip.
@@ -844,18 +844,18 @@ let print_table ~all entries =
                Printf.printf "%s\n"
                  (sgr "33"
                     (Printf.sprintf
-                       "! %s is running but its launcher is gone — `vm-launcher down %s`"
+                       "! %s is running but its launcher is gone — `corral down %s`"
                        e.id e.id)))
              os);
       match List.filter (fun e -> e.state = "detached") live_entries with
       | [ e ] ->
           Printf.printf "%s\n"
             (dim
-               (Printf.sprintf "attach: vm-launcher attach %s   ·   stop: vm-launcher down %s"
+               (Printf.sprintf "attach: corral attach %s   ·   stop: corral down %s"
                   e.id e.id))
       | _ :: _ ->
           Printf.printf "%s\n"
-            (dim "attach: vm-launcher attach <ID>   ·   stop: vm-launcher down <ID>")
+            (dim "attach: corral attach <ID>   ·   stop: corral down <ID>")
       | [] -> ()
     end;
     (match List.filter (fun e -> e.oom) entries with
@@ -873,7 +873,7 @@ let print_table ~all entries =
            oomed);
     let shown = List.length entries in
     if total > shown then
-      Printf.printf "... %d more (vm-launcher ls --all)\n" (total - shown)
+      Printf.printf "... %d more (corral ls --all)\n" (total - shown)
   end
 
 let collect ~xdg_state_home ~state_base =

@@ -78,13 +78,14 @@ type apptainer = {
   gpu : string option;
   exclude : string list;
   exclude_launch_node : bool;
+  job_name : string option;
   binds : apptainer_bind list;
   site_env : (string * string) list;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
-    exclude = []; exclude_launch_node = true; binds = []; site_env = [] }
+    exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [] }
 
 type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
 type docker_user = User_auto | User_host | User_root
@@ -116,7 +117,7 @@ type multiplex = Multiplex_auto | Multiplex_tmux | Multiplex_none
 type session = {
   multiplex : multiplex;
   ssh : bool;
-      (* sshd in the guest on the slot address, for `vm-launcher attach`. *)
+      (* sshd in the guest on the slot address, for `corral attach`. *)
   headless : bool;
       (* Launcher-injected, not a contract field: set when the VM is
          booted detached. The guest then skips the console login session
@@ -319,7 +320,7 @@ let parse_work j =
 let egress_mode_of_string = function
   (* Both spellings parse. `fenced`/`unfenced`/`airgap` is the vocabulary
      the tool speaks everywhere else — the guest banner, the statusline,
-     `vm-launcher ls` — while `allowlist`/`noblock`/`block` are what it
+     `corral ls` — while `allowlist`/`noblock`/`block` are what it
      used to accept. Keeping the old ones costs three lines and means no
      policy.json, script or muscle-memory breaks. *)
   | "fenced" | "allowlist" -> Allowlist
@@ -438,6 +439,7 @@ let parse_apptainer j =
       in_field_or "slurm" [] (fun s -> List.filter (( <> ) "") (in_field_or "exclude" [] string_list s)) j;
     exclude_launch_node =
       in_field_or "slurm" true (fun s -> in_field_or "excludeLaunchNode" true must_bool s) j;
+    job_name = slurm "jobName";
     binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
   }
@@ -772,7 +774,7 @@ let json_of_apptainer (a : apptainer) =
       `Assoc
         [ "account", s a.account; "partition", s a.partition; "time", s a.time;
           "gpu", s a.gpu; "exclude", json_of_string_list a.exclude;
-          "excludeLaunchNode", `Bool a.exclude_launch_node ];
+          "excludeLaunchNode", `Bool a.exclude_launch_node; "jobName", s a.job_name ];
       "binds",
       `List
         (List.map

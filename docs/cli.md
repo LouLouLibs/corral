@@ -1,15 +1,15 @@
 # Command line
 
 ```
-vm-launcher [--policy PATH] [--detach | --console] [--egress MODE] [--show]
+corral [--policy PATH] [--detach | --console] [--egress MODE] [--show]
             [--keep-state] [--fast]
-vm-launcher attach [ID]
-vm-launcher down [ID]
-vm-launcher ls [--all]
-vm-launcher clean ID… | --exited
-vm-launcher --version | --version-long
-vm-launcher apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | --print-policy)
-vm-launcher docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | --print-policy)
+corral attach [ID]
+corral down [ID]
+corral ls [--all]
+corral clean ID… | --exited
+corral --version | --version-long
+corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | --print-policy)
+corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | --print-policy)
 ```
 
 ## Launching
@@ -22,10 +22,10 @@ vm-launcher docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | do
 | `--console` | Make this terminal the VM's console (the old foreground mode). Logging out powers the VM off. Device: [`console`](contract.md#boot-and-session). |
 | `--egress MODE` | Override the network posture: `fenced` (default), `unfenced`, `airgap`. Operator-only; the policy side is [`egress.hosts` / `egress.none`](contract.md#network). See [Network and egress](network.md). |
 | `--show` | Validate the policy, print it resolved with the egress posture, and exit. Takes no slot. |
-| `--keep-state` | Keep `/run/vm-launcher/session-<pid>/` after exit, for debugging. |
+| `--keep-state` | Keep `/run/corral/session-<pid>/` after exit, for debugging. |
 | `--fast` | Build the guest image with multi-threaded `mkfs.erofs`: 2–4× faster, 10–30% larger, not cache-shared with a normal build. |
 
-`vm-launcher --version` prints the release version, e.g. `vm-launcher 0.2.5-dev`, taken from the repo's `VERSION` file. `--version-long` adds the commit the binary was built from, e.g. `vm-launcher 0.2.5-dev (82ff80b)`; a build from a tree with uncommitted changes reads `<hash>-dirty`.
+`corral --version` prints the release version, e.g. `corral 0.2.5-dev`, taken from the repo's `VERSION` file. `--version-long` adds the commit the binary was built from, e.g. `corral 0.2.5-dev (82ff80b)`; a build from a tree with uncommitted changes reads `<hash>-dirty`.
 
 ## Subcommands
 
@@ -38,8 +38,8 @@ vm-launcher docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | do
 
 ## The container: `apptainer`
 
-`vm-launcher apptainer` runs the policy as an Apptainer instance in a Slurm
-job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
+`corral apptainer` runs the policy as an Apptainer instance in a Slurm
+job; see [Running on Slurm](container/running.md). `corral apptainer
 --help` prints the full list.
 
 | Flag | Effect |
@@ -49,10 +49,11 @@ job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
 | `--detach` | With `--submit` or `--attach-to`: return at once instead of opening a shell. |
 | `--attach-to JOBID` | Run the session as a step of an allocation you hold (`srun --overlap`). |
 | `shell` | A login shell in the running instance, from any node. |
-| `--image REF` | SIF path or `docker://…`; else `apptainer.image`, else `$VM_LAUNCHER_IMAGE`. |
+| `--image REF` | SIF path or `docker://…`; else `apptainer.image`, else `$CORRAL_IMAGE`. |
 | `--project DIR` | Host dir bound at `/work`; default the policy's `project` if it exists here. |
 | `--time`, `--partition`, `--account` | Passed to `sbatch`; override `apptainer.slurm`. |
 | `--gpu GRES` | `sbatch --gres`; also adds `--nv`. |
+| `--job-name NAME` | `sbatch --job-name`; overrides `apptainer.slurm.jobName` (default `corral-<guest.hostname>`). |
 | `--exclude NODES` | `sbatch --exclude`, comma-separated; added to `apptainer.slurm.exclude`. |
 | `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
 | `--print-policy` | Print the policy as JSON, exported through this binary's contract: what `mkImage { policy = …; }` builds from. |
@@ -63,8 +64,8 @@ job; see [Running on Slurm](container/running.md). `vm-launcher apptainer
 
 ## The container: `docker`
 
-`vm-launcher docker` runs the policy as a Docker or Podman container on
-this machine; see [Docker or Podman](docker/index.md). `vm-launcher docker
+`corral docker` runs the policy as a Docker or Podman container on
+this machine; see [Docker or Podman](docker/index.md). `corral docker
 --help` prints the full list.
 
 | Flag | Effect |
@@ -84,7 +85,7 @@ this machine; see [Docker or Podman](docker/index.md). `vm-launcher docker
 
 | Variable | Use |
 |---|---|
-| `VM_LAUNCHER_FLAKE` | Path of the flake exporting `nixosConfigurations.vmLauncher` (the host config). Set by the installed wrapper; required to boot, unused by `--show`. |
+| `CORRAL_FLAKE` | Path of the flake exporting `nixosConfigurations.corral` (the host config). Set by the installed wrapper; required to boot, unused by `--show`. |
 | `XDG_STATE_HOME` | Base of the per-project state dirs (default `~/.local/state`). |
-| `VM_LAUNCHER_IMAGE` | `apptainer`: the image when neither `--image` nor `apptainer.image` gives one. |
-| `VM_LAUNCHER_CONTRACT` | `apptainer`: the contract a policy is exported against where the NixOS host path does not exist (default: `<prefix>/share/vm-launcher/contract.ncl` next to the binary). |
+| `CORRAL_IMAGE` | `apptainer`: the image when neither `--image` nor `apptainer.image` gives one. |
+| `CORRAL_CONTRACT` | `apptainer`: the contract a policy is exported against where the NixOS host path does not exist (default: `<prefix>/share/corral/contract.ncl` next to the binary). |

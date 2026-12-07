@@ -2,9 +2,9 @@
 
 <img src="docs/public/corral-banner.svg" alt="corral: coding agents in a fenced pen" width="640">
 
-<h3>Run a coding agent in a hardened, single-purpose cage with a policy-defined egress fence: a NixOS microVM, or an Apptainer container on a Slurm cluster</h3>
+<h3>Run a coding agent in a hardened, single-purpose cage with a policy-defined egress fence: a NixOS microVM, an Apptainer container on a Slurm cluster, or a Docker/Podman container</h3>
 
-<sub><code>vm-launcher</code> is becoming <b>corral</b>; the binary keeps its name until the rename lands.</sub>
+<sub>Formerly <code>vm-launcher</code>; renamed in 0.6.0 with no compatibility alias.</sub>
 
 [![Vibecoded](https://img.shields.io/badge/vibecoded-%E2%9C%A8-blueviolet)](https://claude.ai)
 [![OCaml](https://img.shields.io/badge/OCaml-EC6813?logo=ocaml&logoColor=white)](https://ocaml.org)
@@ -14,7 +14,7 @@
 
 ***
 
-`vm-launcher` runs coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex)) prompts-off inside a cage whose wall **is** the security boundary: the agent sees only the project directory you share, reaches only the hosts you allowlist, and the cage is described by a small, validated [Nickel](https://nickel-lang.org) policy.
+`corral` runs coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex)) prompts-off inside a cage whose wall **is** the security boundary: the agent sees only the project directory you share, reaches only the hosts you allowlist, and the cage is described by a small, validated [Nickel](https://nickel-lang.org) policy.
 
 ## Two backends, one policy
 
@@ -23,7 +23,7 @@
 | Where | a NixOS host with KVM | a Slurm cluster | any Linux machine with Docker or Podman |
 | Boundary | a guest kernel (cloud-hypervisor) | user namespaces | namespaces, seccomp, no capabilities |
 | Tools | built per policy, at launch | fixed in an image built by Nix (`mkImage`) | the same image |
-| Session | lives until `vm-launcher down` | a Slurm job: until its time limit | until `vm-launcher docker … down` |
+| Session | lives until `corral down` | a Slurm job: until its time limit | until `corral docker … down` |
 | Docs | [getting started](docs/getting-started.md) | [Apptainer on Slurm](docs/container/index.md) | [Docker or Podman](docs/docker/index.md) |
 
 The same `envs/vm/microvm.ncl` drives all three. On a cluster, a small host file merges in what only that cluster needs:
@@ -40,8 +40,8 @@ The same `envs/vm/microvm.ncl` drives all three. On a cluster, a small host file
 ```
 
 ```bash
-vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit   # sbatch, wait, open a shell
-vm-launcher apptainer --policy envs/vm/apptainer.ncl shell      # another shell, from any node
+corral apptainer --policy envs/vm/apptainer.ncl --submit   # sbatch, wait, open a shell
+corral apptainer --policy envs/vm/apptainer.ncl shell      # another shell, from any node
 ```
 
 The job avoids the node you launch it from (an interactive desktop job, say) unless you pass `--no-exclude-launch-node`.
@@ -49,26 +49,26 @@ The job avoids the node you launch it from (an interactive desktop job, say) unl
 On a workstation, the same image runs under Docker or Podman, with a `docker` section in the host file:
 
 ```bash
-vm-launcher docker --policy envs/vm/docker.ncl up      # proxy + cage, wait, open a shell
-vm-launcher docker --policy envs/vm/docker.ncl shell   # another shell
-vm-launcher docker --policy envs/vm/docker.ncl down
+corral docker --policy envs/vm/docker.ncl up      # proxy + cage, wait, open a shell
+corral docker --policy envs/vm/docker.ncl shell   # another shell
+corral docker --policy envs/vm/docker.ncl down
 ```
 
 ## The microVM
 
-`vm-launcher` boots one or more coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex), together in the same VM if you declare both) inside an ephemeral [cloud-hypervisor](https://www.cloudhypervisor.org/) microVM. The VM wall **is** the security boundary, so the agent runs prompts-off (`--dangerously-skip-permissions`) without putting your host at risk: it sees only the project directory you share, reaches only the hosts you allowlist, and everything it didn't write to a bridged dir is wiped on shutdown.
+`corral` boots one or more coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code) and [codex](https://github.com/openai/codex), together in the same VM if you declare both) inside an ephemeral [cloud-hypervisor](https://www.cloudhypervisor.org/) microVM. The VM wall **is** the security boundary, so the agent runs prompts-off (`--dangerously-skip-permissions`) without putting your host at risk: it sees only the project directory you share, reaches only the hosts you allowlist, and everything it didn't write to a bridged dir is wiped on shutdown.
 
 Each project declares its cage in a small [Nickel](https://nickel-lang.org) policy. The launcher validates it, builds a per-policy guest closure, wires up the file shares and the egress proxy, and drops you at a shell inside.
 
 ```bash
 # from a project root, on the host
-vm-launcher --show          # resolve policy + egress, no boot (auto-discovers envs/vm/microvm.ncl)
-vm-launcher                 # boot the guest and attach this terminal; Ctrl-D leaves it running
-vm-launcher --detach        # boot it headless and return to the prompt
-vm-launcher --console       # this terminal is the VM console; logging out powers it off
-vm-launcher attach          # open a shell in a running VM — as many terminals as you like
-vm-launcher down            # power off a detached VM
-vm-launcher ls              # what is running, for how long, with which agents
+corral --show          # resolve policy + egress, no boot (auto-discovers envs/vm/microvm.ncl)
+corral                 # boot the guest and attach this terminal; Ctrl-D leaves it running
+corral --detach        # boot it headless and return to the prompt
+corral --console       # this terminal is the VM console; logging out powers it off
+corral attach          # open a shell in a running VM — as many terminals as you like
+corral down            # power off a detached VM
+corral ls              # what is running, for how long, with which agents
 ```
 
 A VM does not have to own the terminal that launched it. On a terminal, a plain launch boots the VM headless and attaches you over ssh, so logging out leaves it running and prints the `attach` / `down` commands. `--detach` boots it without attaching, `attach` gives each terminal its own independent shell over ssh on a host-only network, and it lives until `down`. `--console` keeps the old foreground mode, where the launching terminal is the VM's console and owns its lifetime.
@@ -77,7 +77,7 @@ Inside the guest: `claude-run` / `codex-run` start an agent prompts-off (the VM 
 
 ## Documentation
 
-- **[The docs site](https://louloulibs.github.io/vm-launcher/)** — guide, CLI and policy reference, credentials, connectors. Sources in [`docs/`](docs/) (start at [`docs/getting-started.md`](docs/getting-started.md) for the microVM, [`docs/container/index.md`](docs/container/index.md) for the container); `scripts/docs-site.sh preview` serves it locally.
+- **[The docs site](https://louloulibs.github.io/corral/)** — guide, CLI and policy reference, credentials, connectors. Sources in [`docs/`](docs/) (start at [`docs/getting-started.md`](docs/getting-started.md) for the microVM, [`docs/container/index.md`](docs/container/index.md) for the container); `scripts/docs-site.sh preview` serves it locally.
 - **[`policy/contract.ncl`](policy/contract.ncl)** — the policy contract, the source of truth for every field (shares, egress, secrets, tools, the `agent` profile, resources, git identity…).
 - **[`CLAUDE.md`](CLAUDE.md)** — repo orientation, build/test commands, the mandatory e2e rule.
 
@@ -90,10 +90,10 @@ Four pieces, one boundary:
             │  validated against policy/contract.ncl
             ▼
   ┌──────────────────────────── HOST ────────────────────────────┐
-  │  vm-launcher (OCaml)                                          │
+  │  corral (OCaml)                                          │
   │    resolve policy → stage etc/ → nix build guest closure      │
   │    → spawn one virtiofsd per share → exec microvm-run         │
-  │  vm-egress-proxy (OCaml, Lwt+TLS) — MITM egress proxy         │
+  │  corral-egress-proxy (OCaml, Lwt+TLS) — MITM egress proxy         │
   └───────────────────────────────┬──────────────────────────────┘
                                    │ virtiofs shares + tap NIC
   ┌──────────────────────────── GUEST ───────────────────────────┐
@@ -105,12 +105,12 @@ Four pieces, one boundary:
 ```
 
 - **Policy (Nickel).** `policy/contract.ncl` is a typed schema; every project's `microvm.ncl` is validated against it before a VM is built. Unknown fields or wrong types are rejected up front. `lib/policy.ml` is the in-process mirror of the schema.
-- **Launcher (OCaml).** `vm-launcher` resolves the policy (filling in launcher-injected data: git identity, guest hostname/user, session id, egress mode, the host config-dir source), stages a session `etc/` dir, `nix build`s the guest via `microvm.nix`'s `declaredRunner`, spawns a `virtiofsd` per file share, then execs `microvm-run` (cloud-hypervisor) and supervises its lifecycle.
-- **The fence (egress).** Outbound traffic is forced through the in-guest `vm-egress-proxy`; `nftables` drops everything that isn't the proxy's uid, and the proxy enforces a **hostname allowlist**. For configured hosts it TLS-terminates with a fresh per-VM CA and **injects secrets** (e.g. `Authorization`) into requests the agent can't read. The operator-only `--egress fenced|unfenced|airgap` flag overrides the posture (the former `allowlist`/`noblock`/`block` spellings still parse); a project policy can only ever make itself *more* restrictive. Inside the guest the Claude status bar carries an egress segment: a constant cloud `☁` marks the posture, qualified by a state glyph — **`☁ ◉` fenced** (allowlist + MITM proxy up), **`☁ ○` unfenced** (direct to the whole internet), **`☁ ✈` airgapped** (no outbound), **`☁ ⚠` fence broken** (fenced but the proxy isn't answering). The launcher ships this as a one-shot CLI, `vm-egress-status` (on the guest `$PATH`; the flake also exports it as a package); any statusline renders the segment with a guarded `command -v vm-egress-status && vm-egress-status`, and it prints nothing off-VM.
+- **Launcher (OCaml).** `corral` resolves the policy (filling in launcher-injected data: git identity, guest hostname/user, session id, egress mode, the host config-dir source), stages a session `etc/` dir, `nix build`s the guest via `microvm.nix`'s `declaredRunner`, spawns a `virtiofsd` per file share, then execs `microvm-run` (cloud-hypervisor) and supervises its lifecycle.
+- **The fence (egress).** Outbound traffic is forced through the in-guest `corral-egress-proxy`; `nftables` drops everything that isn't the proxy's uid, and the proxy enforces a **hostname allowlist**. For configured hosts it TLS-terminates with a fresh per-VM CA and **injects secrets** (e.g. `Authorization`) into requests the agent can't read. The operator-only `--egress fenced|unfenced|airgap` flag overrides the posture (the former `allowlist`/`noblock`/`block` spellings still parse); a project policy can only ever make itself *more* restrictive. Inside the guest the Claude status bar carries an egress segment: a constant cloud `☁` marks the posture, qualified by a state glyph — **`☁ ◉` fenced** (allowlist + MITM proxy up), **`☁ ○` unfenced** (direct to the whole internet), **`☁ ✈` airgapped** (no outbound), **`☁ ⚠` fence broken** (fenced but the proxy isn't answering). The launcher ships this as a one-shot CLI, `corral-egress-status` (on the guest `$PATH`; the flake also exports it as a package); any statusline renders the segment with a guarded `command -v corral-egress-status && corral-egress-status`, and it prints nothing off-VM.
 - **The guest (NixOS).** `nix/guest/_guest.nix` builds a minimal microVM: tmpfs root, a hermetic `/nix/store` erofs image holding only `policy.tools`, the project bridged read-write at `/work` (with read-only / hidden carve-outs), no sudo, a locked root. The agent runs as an unprivileged user. Since the agent-abstraction work the base guest is **agent-neutral**: a data-driven agent profile (`preset = 'claude | 'codex`) drives the run wrapper, the config bind, and the instructions file — no agent name is baked into the wiring. A session can declare several agents (`agent` + `extraAgents`); each gets its own `<name>-run` wrapper, credentials bind and state namespace, and tmux multiplexes the single guest console between them.
 - **Per-session networking.** Each session claims a network *slot* (its own `vm-tap<i>` / subnet / MAC), so several project VMs run concurrently without colliding. Launches queue only when every slot is busy.
 
-Both binaries (`vm-launcher`, `vm-egress-proxy`) and the guest config live in this repo; a site's NixOS configuration consumes the flake and can layer its own modules (such as a language toolchain) onto the base via `mkGuest { extraModules = … }`.
+Both binaries (`corral`, `corral-egress-proxy`) and the guest config live in this repo; a site's NixOS configuration consumes the flake and can layer its own modules (such as a language toolchain) onto the base via `mkGuest { extraModules = … }`.
 
 ## Build / test
 
@@ -123,10 +123,10 @@ _build/default/bin/main.exe --help
 
 # end-to-end: boots real microVMs (needs KVM). Mandatory for any
 # change to bin/, lib/, or nix/guest/ — see CLAUDE.md.
-VM_LAUNCHER_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
+CORRAL_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
 ```
 
-The launcher is deployed as a flake input of a NixOS host: `nixos-rebuild switch` installs the wrapped `vm-launcher` + `vm-egress-proxy` binaries and the policy contract onto `$PATH`.
+The launcher is deployed as a flake input of a NixOS host: `nixos-rebuild switch` installs the wrapped `corral` + `corral-egress-proxy` binaries and the policy contract onto `$PATH`.
 
 ***
 

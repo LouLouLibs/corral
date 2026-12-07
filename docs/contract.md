@@ -5,11 +5,11 @@ an unknown field or a wrong type is an error. Every field except `project` has
 a default. A policy ends with `| c.Policy`, where `c` is the installed contract:
 
 ```nickel
-let c = import "/run/current-system/sw/share/vm-launcher/contract.ncl" in
+let c = import "/run/current-system/sw/share/corral/contract.ncl" in
 { project = "/home/alice/src/myproject", … } | c.Policy
 ```
 
-`vm-launcher --show` prints the policy with every default filled in. This page
+`corral --show` prints the policy with every default filled in. This page
 lists the fields. [Writing a policy](policies.md) walks through them by example,
 and the [verbatim contract](#the-contract-verbatim) is at the bottom.
 
@@ -49,7 +49,7 @@ See [Credentials and logins](credentials.md).
 | `auth` | `'bind` \| `'ephemeral` | `'bind` | `'bind`: the host's agent config dirs are mounted read-only. `'ephemeral`: nothing is mounted and the agent starts blank. |
 | `secrets` | [{`source`, `env`, `scope`}] | `[]` | Host files (0600) exported as `env` in the guest. `scope = 'agent` (default): the agent can read it. `'proxy`: only the egress proxy sees it. |
 | `env` | {NAME = string} | `{}` | Literal, non-secret variables for the agent's shell and the startup hooks. Names must match `[A-Z_][A-Z0-9_]*`. E.g. `ENABLE_CLAUDEAI_MCP_SERVERS = "false"` ([connectors](connectors.md)). |
-| `git.name`, `git.email` | string | `""` | Commit identity in the guest. `""` → the host's, marked `(vm-launcher)` / `+vmlaunch`. |
+| `git.name`, `git.email` | string | `""` | Commit identity in the guest. `""` → the host's, marked `(corral)` / `+vmlaunch`. |
 | `git.allowedGithubOrgs` | [string] | `[]` | Orgs/users (`"my-org"`) or `org/repo` pairs. Other GitHub URLs are rewritten to `blocked.invalid`. A soft layer; the allowlist and token scope are the hard one. |
 
 ## Tools and resources
@@ -71,7 +71,7 @@ See [tools](policies.md#tools-where-packages-come-from) and
 |---|---|---|---|
 | `startup.commands` | [{`command`, `onFailure`}] | `[]` | Run at boot, before any shell, as the agent user in `/work`. `onFailure = 'warn` (default) logs and continues; `'block` fails the boot. |
 | `startup.tools` | [string] | `[]` | A narrower `PATH` for the startup commands only (`[]` = the full `tools`). |
-| `startup.logFile` | string | `""` | Where command output goes. `""` → `<stateDir>/startup.log` (`/tmp/vm-launcher-startup.log` with `auth = 'ephemeral`). |
+| `startup.logFile` | string | `""` | Where command output goes. `""` → `<stateDir>/startup.log` (`/tmp/corral-startup.log` with `auth = 'ephemeral`). |
 | `session.ssh` | bool | `true` | sshd on the slot's host-only address, for [`attach`](running.md). Off means console only: no `attach`, no `--detach`. |
 | `session.multiplex` | `'none` \| `'tmux` \| `'auto` | `'none` | tmux on the console: a window per agent. `'auto` = tmux when more than one agent is declared. |
 | `console` | `'hvc0` \| `'ttyS0` | `'hvc0` | Console device for `--console` sessions; `'ttyS0` is slow, for debugging only. |
@@ -80,27 +80,28 @@ See [tools](policies.md#tools-where-packages-come-from) and
 
 ## Container host settings
 
-Read only by `vm-launcher apptainer`; the microVM launcher ignores them. Put
+Read only by `corral apptainer`; the microVM launcher ignores them. Put
 them in a host file that merges into the shared policy. See
 [Running on Slurm](container/running.md#host-settings-the-apptainer-section).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `apptainer.image` | string | `""` | SIF path or `docker://…`. `""` → `--image` or `$VM_LAUNCHER_IMAGE`. |
+| `apptainer.image` | string | `""` | SIF path or `docker://…`. `""` → `--image` or `$CORRAL_IMAGE`. |
 | `apptainer.slurm.account`, `.partition`, `.time` | string | `""` | Passed to `sbatch`; `""` = the cluster's default. |
 | `apptainer.slurm.gpu` | string | `""` | `sbatch --gres` (e.g. `gpu:1`); also adds `--nv`. |
 | `apptainer.slurm.exclude` | [string] | `[]` | Nodes the job must not land on (`sbatch --exclude`). |
 | `apptainer.slurm.excludeLaunchNode` | bool | `true` | Also exclude the node `--submit` runs on, when it is a Slurm node. |
+| `apptainer.slurm.jobName` | string | `""` | `sbatch --job-name`; `""` = `corral-<guest.hostname>`. |
 | `apptainer.binds` | [{`source`, `target`, `readOnly`, `optional`}] | `[]` | Host paths bound into the cage, absolute; `target` `""` = `source`. A missing `optional` source is skipped. |
 | `apptainer.env` | {name: string} | `{}` | Exported in the login profile after `env`, before `--env`. |
 
 ## Docker host settings
 
-Read only by `vm-launcher docker`. See [Docker or Podman](docker/index.md).
+Read only by `corral docker`. See [Docker or Podman](docker/index.md).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `docker.image` | string | `""` | Image reference (`name:tag`). `""` → `--image` or `$VM_LAUNCHER_IMAGE`. |
+| `docker.image` | string | `""` | Image reference (`name:tag`). `""` → `--image` or `$CORRAL_IMAGE`. |
 | `docker.archive` | string | `""` | Docker archive loaded when the image is not in the store yet. |
 | `docker.runtime` | `'auto` \| `'docker` \| `'podman` | `'auto` | `'auto` = podman if on `PATH`, else docker. |
 | `docker.runtimeArgs` | [string] | `[]` | Global flags before every runtime command (e.g. Podman's `--root`). |
@@ -137,6 +138,6 @@ an **agent profile**, where `preset` fills in every other field. See
 
 The source of truth, with every field's full commentary:
 [`policy/contract.ncl`](../policy/contract.ncl), installed at
-`/run/current-system/sw/share/vm-launcher/contract.ncl`.
+`/run/current-system/sw/share/corral/contract.ncl`.
 
 <<< ../policy/contract.ncl{nickel}

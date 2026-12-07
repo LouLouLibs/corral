@@ -6,11 +6,11 @@ import { readFileSync } from 'node:fs'
 // Pages live outside this package, so resolve their imports from site/node_modules.
 const modules = fileURLToPath(new URL('../node_modules/', import.meta.url))
 
-const repo = 'https://github.com/LouLouLibs/vm-launcher'
+const repo = 'https://github.com/LouLouLibs/corral'
 
-// Served under /vm-launcher/ by default (scripts/docs-site.sh serve);
-// VMLAUNCHER_DOCS_BASE overrides it, e.g. '/' for a dedicated host.
-const base = process.env.VMLAUNCHER_DOCS_BASE || '/vm-launcher/'
+// Served under /corral/ by default (scripts/docs-site.sh serve);
+// CORRAL_DOCS_BASE overrides it, e.g. '/' for a dedicated host.
+const base = process.env.CORRAL_DOCS_BASE || '/corral/'
 
 // One version for the package, the binary and the site: the repo-root
 // VERSION file (flake.nix and lib/dune read the same one).
@@ -32,8 +32,8 @@ function repoLinks(md: any) {
 
 // The pages live in ../docs so they stay readable on GitHub.
 export default defineConfig({
-  title: 'vm-launcher',
-  description: 'vm-launcher runs coding agents inside a per-session NixOS microVM, or an Apptainer container under Slurm, with a policy-defined egress fence.',
+  title: 'corral',
+  description: 'corral runs coding agents inside a per-session NixOS microVM, or an Apptainer container under Slurm, with a policy-defined egress fence.',
   lang: 'en-US',
   base,
   srcDir: '../docs',

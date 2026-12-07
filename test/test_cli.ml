@@ -4,7 +4,7 @@
    same arg parser, env-var reads, and process spawn paths the
    production CLI uses. They do NOT hit a real nix daemon or build a
    real VM; the fake `nix` shim on PATH and the
-   VM_LAUNCHER_STATE_BASE override keep them hermetic. *)
+   CORRAL_STATE_BASE override keep them hermetic. *)
 
 (* ../bin/main.exe is declared as a dep in test/dune, so dune builds it
    before running this test. At runtime cwd is _build/default/test/. *)
@@ -26,7 +26,7 @@ let rm_rf_safe path =
     (Sys.command (Printf.sprintf "rm -rf -- %s" (Filename.quote path)))
 
 let with_temp_base f =
-  let base = Filename.temp_file "vm-launcher-cli-test-" "" in
+  let base = Filename.temp_file "corral-cli-test-" "" in
   Sys.remove base;
   Unix.mkdir base 0o755;
   Fun.protect ~finally:(fun () -> rm_rf_safe base) (fun () -> f base)
@@ -51,7 +51,7 @@ let with_envs overrides f =
     f
 
 (* Write a fake `nix` shim under [base]/bin and return its dir + the
-   path to the output-control file. Same shape as test_vm_launcher.ml's
+   path to the output-control file. Same shape as test_corral.ml's
    with_fake_nix but inlined since this file's tests need to populate
    the env BEFORE spawning main.exe (not before calling Validate
    in-process). *)
@@ -129,7 +129,7 @@ let spawn_main ?(env_overrides = []) args =
 let test_cli_help_exits_zero () =
   let rc, so, _se = spawn_main [ "--help" ] in
   assert_b "exit code 0" (rc = 0);
-  assert_b "usage banner" (contains "vm-launcher:" so);
+  assert_b "usage banner" (contains "corral:" so);
   assert_b "lists --policy" (contains "--policy" so);
   assert_b "lists --show" (contains "--show" so);
   assert_b "lists --fast" (contains "--fast" so);
@@ -142,13 +142,13 @@ let test_cli_help_exits_zero () =
 let test_cli_h_short_help_exits_zero () =
   let rc, so, _se = spawn_main [ "-h" ] in
   assert_b "exit code 0" (rc = 0);
-  assert_b "usage banner" (contains "vm-launcher:" so)
+  assert_b "usage banner" (contains "corral:" so)
 
 let test_cli_unknown_subcommand_exits_two () =
   let rc, _so, se = spawn_main [ "bogus-subcommand" ] in
   assert_b "exit code 2" (rc = 2);
   assert_b "names the bad subcommand" (contains "bogus-subcommand" se);
-  assert_b "names vm-launcher" (contains "vm-launcher" se)
+  assert_b "names corral" (contains "corral" se)
 
 let test_cli_unknown_flag_exits_two () =
   let rc, _so, se = spawn_main [ "--no-such-flag" ] in
@@ -166,7 +166,7 @@ let test_cli_clean_requires_target () =
   let rc, _so, se =
     spawn_main
       ~env_overrides:[
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         "XDG_STATE_HOME", xdg;
         "HOME", base;
       ]
@@ -187,7 +187,7 @@ let test_cli_clean_id_and_exited_conflict () =
   let rc, _so, se =
     spawn_main
       ~env_overrides:[
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         "XDG_STATE_HOME", xdg;
         "HOME", base;
       ]
@@ -269,11 +269,11 @@ let test_cli_bad_tool_fails_before_nix_build () =
         "PATH", bin_dir ^ ":" ^ prev_path;
         "FAKE_NIX_OUTPUT_FILE", base ^ "/output";
         "FAKE_NIX_RC", "0";
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         (* No taps in the nix build sandbox: pin a fake slot pool so
            the launcher reaches the seam this test asserts on. *)
-        "VM_LAUNCHER_SLOT_POOL", "0";
-        "VM_LAUNCHER_FLAKE", "path:/dummy";
+        "CORRAL_SLOT_POOL", "0";
+        "CORRAL_FLAKE", "path:/dummy";
         "HOME", home;
         "XDG_STATE_HOME", xdg;
       ]
@@ -315,11 +315,11 @@ let test_cli_good_tools_passes_validate_reaches_build () =
         "PATH", bin_dir ^ ":" ^ prev_path;
         "FAKE_NIX_OUTPUT_FILE", base ^ "/output";
         "FAKE_NIX_RC", "0";
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         (* No taps in the nix build sandbox: pin a fake slot pool so
            the launcher reaches the seam this test asserts on. *)
-        "VM_LAUNCHER_SLOT_POOL", "0";
-        "VM_LAUNCHER_FLAKE", "path:/dummy";
+        "CORRAL_SLOT_POOL", "0";
+        "CORRAL_FLAKE", "path:/dummy";
         "HOME", home;
         "XDG_STATE_HOME", xdg;
       ]
@@ -336,7 +336,7 @@ let test_cli_good_tools_passes_validate_reaches_build () =
      || contains "produced empty output" se
      || contains "no microvm-run" se)
 
-(* `vm-launcher --show` round-trips policy.console through the Nickel
+(* `corral --show` round-trips policy.console through the Nickel
    exporter, OCaml parser, and Policy.to_json. With no `console` field
    in the policy file, the parser fills in Console_hvc0 (matches the
    contract default), and the JSON output reflects that. *)
@@ -352,7 +352,7 @@ let test_cli_show_console_default_hvc0 () =
   let rc, so, _se =
     spawn_main
       ~env_overrides:[
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         "HOME", home;
         "XDG_STATE_HOME", xdg;
       ]
@@ -360,7 +360,7 @@ let test_cli_show_console_default_hvc0 () =
   in
   assert_b "--show exits 0 on a valid policy" (rc = 0);
   assert_b "stdout contains the resolved-policy header"
-    (contains "## vm-launcher: resolved policy" so);
+    (contains "## corral: resolved policy" so);
   assert_b "console field surfaces with hvc0 default in JSON"
     (contains "\"console\": \"hvc0\"" so);
   (* A dry run is not a session: nothing lands in the registry `ls`
@@ -385,7 +385,7 @@ let test_cli_show_console_explicit_ttys0 () =
   let rc, so, _se =
     spawn_main
       ~env_overrides:[
-        "VM_LAUNCHER_STATE_BASE", state_base;
+        "CORRAL_STATE_BASE", state_base;
         "HOME", home;
         "XDG_STATE_HOME", xdg;
       ]
@@ -410,7 +410,7 @@ let test_cli_egress_noblock_show () =
   let policy = base ^ "/microvm.ncl" in
   write_policy ~path:policy ~project:base ~tools_ncl:"[\"coreutils\"]" ();
   let env = [
-    "VM_LAUNCHER_STATE_BASE", state_base;
+    "CORRAL_STATE_BASE", state_base;
     "HOME", home;
     "XDG_STATE_HOME", xdg;
   ] in
@@ -444,7 +444,7 @@ let test_cli_egress_bad_value_exits_two () =
   assert_b "names the bad value" (contains "bogus" se);
   assert_b "lists the valid values" (contains "unfenced" se)
 
-(* main.exe should NOT silently mkdir paths under VM_LAUNCHER_STATE_BASE
+(* main.exe should NOT silently mkdir paths under CORRAL_STATE_BASE
    when the override points at a missing parent we control. This guards
    the env-var contract from drift. *)
 let test_cli_state_base_override_used () =
@@ -453,7 +453,7 @@ let test_cli_state_base_override_used () =
   Unix.mkdir state_base 0o755;
   let rc, _so, _se = spawn_main
     ~env_overrides:[
-      "VM_LAUNCHER_STATE_BASE", state_base;
+      "CORRAL_STATE_BASE", state_base;
       "HOME", base;
     ]
     [ "--help" ]
@@ -471,13 +471,13 @@ let test_cli_version_exits_zero () =
   let rc, so, _se = spawn_main [ "--version" ] in
   assert_b "exit code 0" (rc = 0);
   assert_b "names the binary and version"
-    (String.trim so = "vm-launcher " ^ Vm_launcher_lib.Build_info.version);
+    (String.trim so = "corral " ^ Corral_lib.Build_info.version);
   let rc, so, _se = spawn_main [ "--version-long" ] in
   assert_b "long: exit code 0" (rc = 0);
   assert_b "long: version plus commit"
     (String.trim so
-     = Printf.sprintf "vm-launcher %s (%s)"
-         Vm_launcher_lib.Build_info.version Vm_launcher_lib.Build_info.rev)
+     = Printf.sprintf "corral %s (%s)"
+         Corral_lib.Build_info.version Corral_lib.Build_info.rev)
 
 (* A host file merged into the shared policy carries the apptainer
    section: image, sbatch settings and binds come from it (an optional
@@ -507,13 +507,13 @@ let test_cli_apptainer_policy_section () =
   close_out oc;
   let rc, so, se =
     spawn_main
-      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
-                       "VM_LAUNCHER_IMAGE", "/images/from-env.sif" ]
+      ~env_overrides:[ "CORRAL_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
+                       "CORRAL_IMAGE", "/images/from-env.sif" ]
       [ "apptainer"; "--policy"; host; "--partition"; "part-from-flag";
         "--exclude"; "node-b,node-c"; "--no-exclude-launch-node"; "--print" ]
   in
   if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
-  assert_b "image from the policy, over $VM_LAUNCHER_IMAGE" (contains "IMAGE='/images/tools.sif'" so);
+  assert_b "image from the policy, over $CORRAL_IMAGE" (contains "IMAGE='/images/tools.sif'" so);
   assert_b "account from the policy" (contains "#SBATCH --account=acct-from-policy" so);
   assert_b "flag overrides the policy's partition" (contains "#SBATCH --partition=part-from-flag" so);
   assert_b "time from the policy" (contains "#SBATCH --time=01:00:00" so);
@@ -532,7 +532,7 @@ let test_cli_apptainer_print_policy () =
   write_policy ~path:(base ^ "/microvm.ncl") ~project:base ~tools_ncl:"[\"coreutils\", \"jq\"]" ();
   let rc, so, se =
     spawn_main
-      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg ]
+      ~env_overrides:[ "CORRAL_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg ]
       [ "apptainer"; "--policy"; base ^ "/microvm.ncl"; "--print-policy" ]
   in
   if rc <> 0 then failwith ("apptainer --print-policy failed: " ^ se);
@@ -543,9 +543,9 @@ let test_cli_apptainer_print_policy () =
 
 (* A shared policy that imports the contract from the NixOS host path,
    reached through a host file that imports it: on a host without that
-   path both are exported against $VM_LAUNCHER_CONTRACT. *)
+   path both are exported against $CORRAL_CONTRACT. *)
 let test_cli_apptainer_contract_through_import () =
-  let installed = "/run/current-system/sw/share/vm-launcher/contract.ncl" in
+  let installed = "/run/current-system/sw/share/corral/contract.ncl" in
   if Sys.file_exists installed then () else
   with_temp_base @@ fun base ->
   let state_base = base ^ "/state" and home = base ^ "/home" and xdg = base ^ "/xdg" in
@@ -560,14 +560,14 @@ let test_cli_apptainer_contract_through_import () =
   let contract = Filename.concat (Sys.getcwd ()) "../policy/contract.ncl" in
   let rc, so, se =
     spawn_main
-      ~env_overrides:[ "VM_LAUNCHER_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
-                       "VM_LAUNCHER_CONTRACT", contract ]
+      ~env_overrides:[ "CORRAL_STATE_BASE", state_base; "HOME", home; "XDG_STATE_HOME", xdg;
+                       "CORRAL_CONTRACT", contract ]
       [ "apptainer"; "--policy"; base ^ "/apptainer.ncl"; "--print" ]
   in
   if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
   assert_b "exported through the contract" (contains "IMAGE='/images/tools.sif'" so);
   assert_b "no rewritten copies left behind"
-    (Array.for_all (fun f -> not (contains "vm-launcher-" f)) (Sys.readdir base))
+    (Array.for_all (fun f -> not (contains "corral-" f)) (Sys.readdir base))
 
 let cases =
   [

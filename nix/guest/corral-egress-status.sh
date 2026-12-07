@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# vm-egress-status — print the guest's egress posture as a one-glyph
-# status-bar segment, or nothing when run outside a vm-launcher guest.
+# corral-egress-status — print the guest's egress posture as a one-glyph
+# status-bar segment, or nothing when run outside a corral guest.
 #
 # This is the single source of truth for the egress indicator the Claude
 # status bar (and any other statusline) shows inside the VM. It is shipped
 # on the guest PATH by nix/guest/_guest.nix; a host statusline calls it
-# guarded (`command -v vm-egress-status && vm-egress-status`) so the segment
+# guarded (`command -v corral-egress-status && corral-egress-status`) so the segment
 # renders inside the guest and is a silent no-op on the host.
 #
 # Posture only — matches the guest MOTD convention (red == unfenced). A
@@ -16,7 +16,7 @@ set -u
 
 # The vmcfg share mounts this in the guest and carries .egress.mode; it does
 # NOT exist on the host, so outside a VM we print nothing and exit clean.
-vm_policy="/etc/vm-launcher/microvm-loaded.json"
+vm_policy="/etc/corral/microvm-loaded.json"
 [ -f "$vm_policy" ] || exit 0
 
 vm_mode=$(jq -r '.egress.mode // "allowlist"' "$vm_policy" 2>/dev/null)

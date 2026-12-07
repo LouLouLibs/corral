@@ -1,5 +1,5 @@
 open Lwt.Infix
-open Vm_launcher_lib
+open Corral_lib
 
 type mitm_state = {
   ca : Proxy_ca.ca;
@@ -9,7 +9,7 @@ type mitm_state = {
 }
 
 let log fmt =
-  Printf.ksprintf (fun s -> prerr_endline ("vm-egress-proxy: " ^ s)) fmt
+  Printf.ksprintf (fun s -> prerr_endline ("corral-egress-proxy: " ^ s)) fmt
 
 (* Race [task] against an [secs]-second sleep; whichever finishes
    first wins. Bounds the worst case for upstream connect and TLS

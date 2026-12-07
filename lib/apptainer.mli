@@ -6,7 +6,7 @@
     [bin/main.ml] decides whether to print, [sbatch] or [srun] the job.
 
     The session lives in [<state_dir>/apptainer]:
-    - [etc/]  the staged [/etc/vm-launcher] (bound read-only; its
+    - [etc/]  the staged [/etc/corral] (bound read-only; its
       [proxy-secrets/] and [proxy-ca-key.pem] are shadowed in the cage),
     - [home/] the agent's [$HOME], persistent across sessions,
     - [run/]  mode-0700 dir holding the egress socket,
@@ -27,6 +27,7 @@ type opts = {
   gpu : string option;
       (** [sbatch --gres] value (e.g. ["gpu:1"]). Also turns on [--nv]. *)
   exclude : string list;  (** [sbatch --exclude]; [[]] = none. *)
+  job_name : string option;  (** [sbatch --job-name]; [None] = [instance]. *)
   extra_binds : bind list;
       (** Site binds from [--bind], mounted last (e.g. the target of a
           symlink in the project that points outside it). *)
@@ -59,7 +60,7 @@ val binds : ?is_file:(string -> bool) -> ?session:string -> Policy.t -> opts -> 
 
 val profile : ?extra_env:(string * string) list -> Policy.t -> string
 (** The login profile sourced by every shell in the cage
-    ([/etc/vm-launcher/profile.sh]): agent-scoped secrets, then
+    ([/etc/corral/profile.sh]): agent-scoped secrets, then
     [policy.env], proxy and CA variables, git and Julia paths. *)
 
 val gitconfig : Policy.t -> string
@@ -67,7 +68,7 @@ val gitconfig : Policy.t -> string
     [allowedGithubOrgs] rewrites — same text as the microVM guest's. *)
 
 val init_script : Policy.t -> string
-(** Main process of the instance ([/etc/vm-launcher/init.sh]): starts
+(** Main process of the instance ([/etc/corral/init.sh]): starts
     the in-cage egress relay, builds each agent's config dir in [$HOME],
     runs [startup.commands], marks the session ready, then sleeps. *)
 
@@ -90,7 +91,7 @@ val shell_command : instance:string -> string list
     tool its image lacks is caught at once instead of inside the cage. *)
 
 val manifest_path : string
-(** [/etc/vm-launcher-image.json]: outside [/etc/vm-launcher], which the
+(** [/etc/corral-image.json]: outside [/etc/corral], which the
     cage binds over. *)
 
 val image_tools : Policy.t -> string list
@@ -106,10 +107,10 @@ val image_gaps : Policy.t -> Yojson.Safe.t -> (string list * string list, string
 (** {2 Shared with the docker backend} *)
 
 val etc : string
-(** [/etc/vm-launcher] in the cage. *)
+(** [/etc/corral] in the cage. *)
 
 val run_dir : string
-(** [/run/vm-launcher]: the ready marker and the egress socket. *)
+(** [/run/corral]: the ready marker and the egress socket. *)
 
 val sock : string
 (** The egress proxy's socket, under {!run_dir}. *)
@@ -120,5 +121,5 @@ val airgap : Policy.t -> bool
 val has_proxy_secrets : Policy.t -> bool
 
 val proxy_args : Policy.t -> string list
-(** [vm-egress-proxy]'s arguments on the host side of the fence: listen on
+(** [corral-egress-proxy]'s arguments on the host side of the fence: listen on
     {!sock}, the allowlist, the CA and proxy-auth files under {!etc}. *)

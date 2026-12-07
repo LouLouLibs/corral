@@ -1,4 +1,4 @@
-open Vm_launcher_lib
+open Corral_lib
 
 let show_only = ref false
 let detach = ref false
@@ -19,40 +19,40 @@ let policy_override : string option ref = ref None
    policy's own posture (Allowlist, or Airgap when egress.none=true). *)
 let egress_override : Policy.egress_mode option ref = ref None
 
-(* Per-session state base. /run/vm-launcher in production (an
+(* Per-session state base. /run/corral in production (an
    user-owned tmpfile rule in the host's NixOS configuration); overridable
-   via VM_LAUNCHER_STATE_BASE so the CLI test suite can point at a
+   via CORRAL_STATE_BASE so the CLI test suite can point at a
    tempdir without root. *)
 let state_base =
-  match Sys.getenv_opt "VM_LAUNCHER_STATE_BASE" with
+  match Sys.getenv_opt "CORRAL_STATE_BASE" with
   | Some s when s <> "" -> s
-  | _ -> "/run/vm-launcher"
+  | _ -> "/run/corral"
 
 let help_text =
-  {|vm-launcher: run coding agents inside a per-session NixOS microVM.
+  {|corral: run coding agents inside a per-session NixOS microVM.
 
 Usage:
-  vm-launcher [--policy PATH] [--detach | --console] [--egress MODE] [--show]
+  corral [--policy PATH] [--detach | --console] [--egress MODE] [--show]
               [--keep-state] [--fast]
                             launch a VM (default). --detach leaves it
                             running and hands the terminal back.
-  vm-launcher attach [ID]   open a shell in a running detached VM (ssh over
+  corral attach [ID]   open a shell in a running detached VM (ssh over
                             the host-only tap network). Without ID: the
                             running VM for this project, or the only one.
-  vm-launcher down [ID]     power off a detached VM and release its slot
-  vm-launcher ls [--all]    list sessions (newest 10; --all for everything)
-  vm-launcher clean ID...   delete finished sessions by ID (registry
+  corral down [ID]     power off a detached VM and release its slot
+  corral ls [--all]    list sessions (newest 10; --all for everything)
+  corral clean ID...   delete finished sessions by ID (registry
                             entry, per-project symlink, and any stale
                             /run state dir + orphaned virtiofsds);
                             refuses running sessions
-  vm-launcher apptainer ...
+  corral apptainer ...
                             run the policy as an Apptainer instance under
                             Slurm, for hosts without KVM (see
-                            `vm-launcher apptainer --help`)
-  vm-launcher docker ...
+                            `corral apptainer --help`)
+  corral docker ...
                             run the policy as a Docker or Podman container
-                            on this machine (see `vm-launcher docker --help`)
-  vm-launcher clean --exited
+                            on this machine (see `corral docker --help`)
+  corral clean --exited
                             delete every session that is not running
                             (states "exited" and "stale")
 
@@ -64,7 +64,7 @@ Flags (launch only):
                 environment/ variants; then any *.ncl in those dirs). If
                 none exists a built-in default policy is used. The resolved
                 policy is exposed to the guest at
-                /etc/vm-launcher/microvm-loaded.{ncl,json}.
+                /etc/corral/microvm-loaded.{ncl,json}.
   --egress MODE override the network posture (operator-only; a project
                 policy can never lift the fence itself):
                   fenced     (default) in-guest MITM proxy + nftables
@@ -84,12 +84,12 @@ Flags (launch only):
                 foreground mode): logging out of it powers the VM off.
   --detach      boot the VM and return to the prompt instead of taking over
                 the terminal. The guest runs headless (no console login) and
-                you reach it with `vm-launcher attach`, from as many
-                terminals as you like; it lives until `vm-launcher down`.
+                you reach it with `corral attach`, from as many
+                terminals as you like; it lives until `corral down`.
                 Implies --keep-state: the session dir holds the ssh keys
                 and the virtiofsd sockets the VM is still using.
   --show        print the resolved policy + egress posture; exit
-  --keep-state  preserve /run/vm-launcher/session-<pid>/ after exit (debugging)
+  --keep-state  preserve /run/corral/session-<pid>/ after exit (debugging)
   --version     print the version; exit
   --version-long
                 print the version and the commit it was built from
@@ -101,8 +101,8 @@ Flags (launch only):
                 share Nix cache (different env -> different drv hash).
 
 Environment:
-  VM_LAUNCHER_FLAKE  path to the flake exporting
-                   nixosConfigurations.vmLauncher (this repo, or a
+  CORRAL_FLAKE  path to the flake exporting
+                   nixosConfigurations.corral (this repo, or a
                    site flake built with mkGuest). Required for boot; unused
                    for --show.
 |}
@@ -115,11 +115,11 @@ let print_help_and_exit () =
    built from, which is what tells two builds of the same release apart
    (and what VERSION can't, until it is bumped on every release). *)
 let print_version_and_exit () =
-  Printf.printf "vm-launcher %s\n" Build_info.version;
+  Printf.printf "corral %s\n" Build_info.version;
   exit 0
 
 let print_version_long_and_exit () =
-  Printf.printf "vm-launcher %s (%s)\n" Build_info.version Build_info.rev;
+  Printf.printf "corral %s (%s)\n" Build_info.version Build_info.rev;
   exit 0
 
 let speclist =
@@ -127,7 +127,7 @@ let speclist =
     "--show", Arg.Set show_only, " print the resolved policy + egress allowlist; exit";
     "--keep-state", Arg.Set keep_state, " preserve the session state dir after exit";
     "--detach", Arg.Set detach,
-      " boot headless and return to the prompt; reach it with `vm-launcher attach`";
+      " boot headless and return to the prompt; reach it with `corral attach`";
     "--console", Arg.Set console,
       " this terminal is the VM's console; logging out powers it off";
     "--fast", Arg.Set fast, " multi-threaded mkfs.erofs (faster build, ~10-30% larger image)";
@@ -166,7 +166,7 @@ let xdg_state_home () =
 let fully_resolve (p : Policy.t) : Policy.t =
   (* Derive the state_dir basename from policy.project (what the guest
      will mount as /work), NOT the auto-detected git root. With
-     [vm-launcher --policy /elsewhere/foo.ncl] run from inside repo
+     [corral --policy /elsewhere/foo.ncl] run from inside repo
      [bar], the policy may set [project = /elsewhere/foo]; sessions /
      todos / history must scope to /foo, not /bar. *)
   let state_dir =
@@ -203,7 +203,7 @@ let fully_resolve (p : Policy.t) : Policy.t =
   Stage.resolve_shares p
 
 let do_show ~session (policy : Policy.t) =
-  print_endline "## vm-launcher: resolved policy";
+  print_endline "## corral: resolved policy";
   print_endline (Yojson.Safe.pretty_to_string (Policy.to_json policy));
   print_endline "";
   Printf.printf "## egress posture: %s\n"
@@ -223,16 +223,16 @@ let do_show ~session (policy : Policy.t) =
   |> Array.iter (fun n -> print_endline ("  " ^ n))
 
 let flake_from_env_or_die () =
-  try Sys.getenv "VM_LAUNCHER_FLAKE"
+  try Sys.getenv "CORRAL_FLAKE"
   with Not_found ->
-    (* Installed builds are wrapped to default VM_LAUNCHER_FLAKE to this
+    (* Installed builds are wrapped to default CORRAL_FLAKE to this
        flake's own store path (flake.nix, makeWrapper --set-default), which
-       carries nixosConfigurations.vmLauncher — so it's never unset
+       carries nixosConfigurations.corral — so it's never unset
        there. Only the raw dev binary (_build/.../main.exe) reaches here. *)
     failwith
-      "VM_LAUNCHER_FLAKE env var not set \xe2\x80\x94 installed builds default \
+      "CORRAL_FLAKE env var not set \xe2\x80\x94 installed builds default \
        it to the bundled flake; for a dev binary point it at a flake that \
-       exports nixosConfigurations.vmLauncher (this repo, or a working tree)"
+       exports nixosConfigurations.corral (this repo, or a working tree)"
 
 (* argv after the subcommand word. *)
 let subcommand_args () =
@@ -270,7 +270,7 @@ let do_clean args =
   end;
   if (not !exited) && ids = [] then begin
     Util.log_error
-      "clean: nothing to do — pass session IDs (see 'vm-launcher ls') \
+      "clean: nothing to do — pass session IDs (see 'corral ls') \
        or --exited";
     exit 2
   end;
@@ -308,13 +308,13 @@ let running_attachables () =
        | _ -> None)
 
 (* Print each candidate AS THE COMMAND that acts on it. An id alone
-   leaves the reader to assemble `vm-launcher attach <id>` from a
+   leaves the reader to assemble `corral attach <id>` from a
    sentence above; these lines can be copied straight back into the
    shell, which is the whole point of printing them. *)
 let describe_candidates ~verb cands =
   List.iter
     (fun (id, _, (a : Ssh.attach_info)) ->
-      Printf.eprintf "    vm-launcher %s %s   # slot %d  %s\n" verb id a.slot
+      Printf.eprintf "    corral %s %s   # slot %d  %s\n" verb id a.slot
         (Ls.short_project a.project))
     cands
 
@@ -327,8 +327,8 @@ let select_session ~verb args =
   match cands with
   | [] ->
       Util.log_error
-        "no VM is running to %s (boot one with `vm-launcher`, or \
-         `vm-launcher --detach` to leave it running)" verb;
+        "no VM is running to %s (boot one with `corral`, or \
+         `corral --detach` to leave it running)" verb;
       exit 1
   | _ -> (
       let by_id id =
@@ -386,9 +386,9 @@ let select_session ~verb args =
 let print_leave_note (a : Ssh.attach_info) =
   if Ssh.runner_alive a.runner_pid then begin
     Util.log_info "left VM %s running (slot %d)" a.id a.slot;
-    Util.log_info "  reattach: vm-launcher attach %s" a.id;
+    Util.log_info "  reattach: corral attach %s" a.id;
     if a.detached then
-      Util.log_info "  stop:     vm-launcher down %s" a.id
+      Util.log_info "  stop:     corral down %s" a.id
     else
       Util.log_info
         "  stop:     log out of its console, in the terminal that launched it"
@@ -439,7 +439,7 @@ let do_down args =
        was recycled. Signalling it would hit an unrelated process. *)
     Util.log_error
       "%s: recorded runner pid %d is not a VM any more (pid recycled); \
-       the VM is already gone — `vm-launcher clean %s` to tidy up"
+       the VM is already gone — `corral clean %s` to tidy up"
       id a.runner_pid id;
     exit 1
   end;
@@ -484,7 +484,7 @@ let do_down args =
   Util.log_info "stopped %s" id;
   exit 0
 
-(* --- bare `vm-launcher`, on a terminal ----------------------------
+(* --- bare `corral`, on a terminal ----------------------------
 
    With no arguments the old behavior was to boot a foreground VM, and —
    if no policy was found — to boot a BUILT-IN one around whatever
@@ -565,11 +565,11 @@ let interactive_default () =
 
 let apptainer_usage =
   {|usage:
-  vm-launcher apptainer --policy PATH [OPTIONS] [--print]
-  vm-launcher apptainer --policy PATH [OPTIONS] --submit [--detach]
-  vm-launcher apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
-  vm-launcher apptainer --policy PATH [--project DIR] shell
-  vm-launcher apptainer --policy PATH --print-policy
+  corral apptainer --policy PATH [OPTIONS] [--print]
+  corral apptainer --policy PATH [OPTIONS] --submit [--detach]
+  corral apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
+  corral apptainer --policy PATH [--project DIR] shell
+  corral apptainer --policy PATH --print-policy
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print            print the job script; stage nothing (default)
@@ -610,12 +610,14 @@ them in a host file that merges into it:
 
 Options (each overrides the policy's apptainer section):
   --image REF        SIF path or docker://... built by mkImage
-                     (else apptainer.image, else $VM_LAUNCHER_IMAGE)
+                     (else apptainer.image, else $CORRAL_IMAGE)
   --project DIR      host dir bound at /work (default: the policy's project
                      if it exists here, else the current directory)
   --time T  --partition P  --account A
                      passed to sbatch
   --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
+  --job-name NAME    sbatch --job-name (else slurm.jobName, else
+                     corral-<guest.hostname>)
   --exclude NODES    sbatch --exclude, comma-separated; added to the
                      policy's slurm.exclude
   --no-exclude-launch-node
@@ -629,12 +631,12 @@ Options (each overrides the policy's apptainer section):
                      policy's env and apptainer.env, repeatable
 
 A policy that imports the contract from the NixOS host path (directly
-or through an imported .ncl) is exported against $VM_LAUNCHER_CONTRACT
-(or <prefix>/share/vm-launcher/contract.ncl next to this binary) when
+or through an imported .ncl) is exported against $CORRAL_CONTRACT
+(or <prefix>/share/corral/contract.ncl next to this binary) when
 that path does not exist.
 |}
 
-let installed_contract = "/run/current-system/sw/share/vm-launcher/contract.ncl"
+let installed_contract = "/run/current-system/sw/share/corral/contract.ncl"
 
 let replace_all ~sub ~by s =
   let n = String.length sub in
@@ -648,11 +650,11 @@ let replace_all ~sub ~by s =
   Buffer.contents b
 
 let local_contract () =
-  match Sys.getenv_opt "VM_LAUNCHER_CONTRACT" with
+  match Sys.getenv_opt "CORRAL_CONTRACT" with
   | Some p when p <> "" -> Some p
   | _ ->
       let prefix = Filename.dirname (Filename.dirname Sys.executable_name) in
-      let c = Filename.concat prefix "share/vm-launcher/contract.ncl" in
+      let c = Filename.concat prefix "share/corral/contract.ncl" in
       if Sys.file_exists c then Some c else None
 
 (* Every [import "X"] string in a Nickel source, in order. *)
@@ -688,7 +690,7 @@ let export_policy path =
          | None ->
              cleanup ();
              Util.log_error
-               "%s imports %s, which is not on this host; set VM_LAUNCHER_CONTRACT \
+               "%s imports %s, which is not on this host; set CORRAL_CONTRACT \
                 to a copy of policy/contract.ncl"
                path installed_contract;
              exit 2)
@@ -719,7 +721,7 @@ let export_policy path =
           let dir = if Filename.is_relative dir then Filename.concat (Sys.getcwd ()) dir else dir in
           let tmp =
             Filename.concat dir
-              (Printf.sprintf ".%s.vm-launcher-%d.ncl"
+              (Printf.sprintf ".%s.corral-%d.ncl"
                  (Filename.remove_extension (Filename.basename file)) (Unix.getpid ()))
           in
           Util.write_file tmp text';
@@ -783,7 +785,7 @@ let do_apptainer args =
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
-  and ignore_mismatch = ref false in
+  and ignore_mismatch = ref false and job_name = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -801,6 +803,7 @@ let do_apptainer args =
         exclude := !exclude @ List.filter (( <> ) "") (String.split_on_char ',' v);
         parse r
     | "--no-exclude-launch-node" :: r -> exclude_launch_node := Some false; parse r
+    | "--job-name" :: v :: r -> job_name := Some v; parse r
     | "--egress" :: v :: r ->
         (egress :=
            match v with
@@ -869,16 +872,16 @@ let do_apptainer args =
   let p = fully_resolve { p with project } in
   let state_dir = Option.get p.state_dir in
   let instance =
-    "vml-" ^ (match p.guest.hostname with Some h -> h | None -> "session")
+    "corral-" ^ (match p.guest.hostname with Some h -> h | None -> "session")
   in
   (* The command line wins over the policy's apptainer section, which wins
-     over $VM_LAUNCHER_IMAGE. *)
+     over $CORRAL_IMAGE. *)
   let a = p.apptainer in
   let ( |? ) x y = match x with Some _ -> x | None -> y in
   let image_or_die () =
-    match !image |? a.image |? Sys.getenv_opt "VM_LAUNCHER_IMAGE" with
+    match !image |? a.image |? Sys.getenv_opt "CORRAL_IMAGE" with
     | Some i when i <> "" -> i
-    | _ -> bad "apptainer: no image: set apptainer.image in the policy, --image or $VM_LAUNCHER_IMAGE"
+    | _ -> bad "apptainer: no image: set apptainer.image in the policy, --image or $CORRAL_IMAGE"
   in
   let policy_binds =
     List.filter_map
@@ -924,14 +927,15 @@ let do_apptainer args =
       time = !time |? a.time; partition = !partition |? a.partition;
       account = !account |? a.account; gpu = !gpu |? a.gpu;
       exclude = (match !mode with `Attach _ | `Shell | `Print_policy -> [] | _ -> Lazy.force exclude);
+      job_name = !job_name |? a.job_name;
       extra_binds = policy_binds @ !extra }
   in
   let s = state_dir ^ "/apptainer" in
   (* How to reconnect, as the user would type it: a wrapper script sets
-     VM_LAUNCHER_SHELL_HINT; otherwise this binary's own path, which works
+     CORRAL_SHELL_HINT; otherwise this binary's own path, which works
      whether or not it is on PATH. *)
   let shell_hint =
-    match Sys.getenv_opt "VM_LAUNCHER_SHELL_HINT" with
+    match Sys.getenv_opt "CORRAL_SHELL_HINT" with
     | Some h when h <> "" -> h
     | _ ->
         let abs f = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f in
@@ -973,7 +977,7 @@ let do_apptainer args =
       match Util.read_file_opt ready_file with
       | Some r when String.trim r = "ok" -> ()
       | Some _ ->
-          Util.log_error "session startup failed; see the startup log in the cage's ~/.vm-launcher/";
+          Util.log_error "session startup failed; see the startup log in the cage's ~/.corral/";
           exit 1
       | None -> (
           match squeue () with
@@ -1023,14 +1027,14 @@ let do_apptainer args =
                 Util.log_error
                   "the image %s lacks what the policy lists: %s.\n\
                    Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from\n\
-                   `vm-launcher apptainer --policy %s --print-policy`), or pass\n\
+                   `corral apptainer --policy %s --print-policy`), or pass\n\
                    --ignore-image-mismatch to start without them."
                   image gaps path;
                 exit 1
               end)
       | _ ->
           Util.log_warn
-            "image check: %s has no %s (built before vm-launcher 0.4.0?); tools not checked"
+            "image check: %s has no %s (built before corral 0.4.0?); tools not checked"
             image Apptainer.manifest_path
   in
   match !mode with
@@ -1077,11 +1081,11 @@ let do_apptainer args =
 
 let docker_usage =
   {|usage:
-  vm-launcher docker --policy PATH [OPTIONS] [--print]
-  vm-launcher docker --policy PATH [OPTIONS] up [--detach]
-  vm-launcher docker --policy PATH shell
-  vm-launcher docker --policy PATH down
-  vm-launcher docker --policy PATH --print-policy
+  corral docker --policy PATH [OPTIONS] [--print]
+  corral docker --policy PATH [OPTIONS] up [--detach]
+  corral docker --policy PATH shell
+  corral docker --policy PATH down
+  corral docker --policy PATH --print-policy
 
 Run a policy as a Docker or Podman container on this machine.
   --print            print the commands `up` runs; stage nothing (default)
@@ -1110,7 +1114,7 @@ The policy's `docker` section carries what only this machine needs:
 
 Options (each overrides the policy's docker section):
   --image REF        image reference (else docker.image, else
-                     $VM_LAUNCHER_IMAGE)
+                     $CORRAL_IMAGE)
   --archive PATH     docker archive loaded when the image is missing
   --runtime R        docker or podman
   --user MODE        host (--user uid:gid) or root (rootless Podman: you)
@@ -1257,9 +1261,9 @@ let do_docker args =
     | Policy.User_auto -> runtime = Docker.Podman && rootless
   in
   let image_or_die () =
-    match !image |? d.d_image |? Sys.getenv_opt "VM_LAUNCHER_IMAGE" with
+    match !image |? d.d_image |? Sys.getenv_opt "CORRAL_IMAGE" with
     | Some i when i <> "" -> i
-    | _ -> bad "docker: no image: set docker.image in the policy, --image or $VM_LAUNCHER_IMAGE"
+    | _ -> bad "docker: no image: set docker.image in the policy, --image or $CORRAL_IMAGE"
   in
   let policy_binds =
     List.filter_map
@@ -1271,7 +1275,7 @@ let do_docker args =
         else Some { Apptainer.src = b.src; dst = b.dst; ro = b.ro })
       d.d_binds
   in
-  let name = "vml-" ^ (match p.guest.hostname with Some h -> h | None -> "session") in
+  let name = "corral-" ^ (match p.guest.hostname with Some h -> h | None -> "session") in
   let opts () : Docker.opts =
     { runtime; runtime_args = d.d_runtime_args; image = image_or_die ();
       state_dir = Option.get p.state_dir; name; project; as_root;
@@ -1310,7 +1314,7 @@ let do_docker args =
   let check_image o =
     match capture (Docker.manifest_argv o) with
     | None ->
-        Util.log_warn "image check: %s has no %s (built before vm-launcher 0.4.0?); tools not checked"
+        Util.log_warn "image check: %s has no %s (built before corral 0.4.0?); tools not checked"
           o.image Apptainer.manifest_path
     | Some out -> (
         match Apptainer.image_gaps p (Yojson.Safe.from_string out) with
@@ -1326,7 +1330,7 @@ let do_docker args =
               Util.log_error
                 "the image %s lacks what the policy lists: %s.\n\
                  Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from\n\
-                 `vm-launcher docker --policy %s --print-policy`), or pass\n\
+                 `corral docker --policy %s --print-policy`), or pass\n\
                  --ignore-image-mismatch to start without them."
                 o.image gaps path;
               exit 1
@@ -1405,7 +1409,7 @@ let do_docker args =
       (match Util.read_file_opt (s ^ "/run/ready") with
        | Some r when String.trim r = "ok" -> ()
        | _ ->
-           Util.log_error "session startup failed; see ~/.vm-launcher/startup.log in %s/home" s;
+           Util.log_error "session startup failed; see ~/.corral/startup.log in %s/home" s;
            exit 1);
       let hint = Printf.sprintf "%s docker --policy %s shell" Sys.executable_name (Filename.quote path) in
       if !detach || not (Unix.isatty Unix.stdin) then begin
@@ -1438,7 +1442,7 @@ let dispatch_subcommand () =
       | "help" | "h" -> print_help_and_exit ()
       | s ->
           Util.log_error
-            "unknown subcommand %S (try 'vm-launcher --help')" s;
+            "unknown subcommand %S (try 'corral --help')" s;
           exit 2
 
 let main () =
@@ -1600,7 +1604,7 @@ let main () =
         let flake = flake_from_env_or_die () in
         let slot_n = match slot with Some i -> i | None -> 0 in
         let guest_user =
-          Option.value policy.Policy.guest.username ~default:"vmlauncher"
+          Option.value policy.Policy.guest.username ~default:"corral"
         in
         (* Per-session ssh material, staged for the guest. Needs the
            slot (the guest address goes into known_hosts), so it runs
@@ -1658,8 +1662,8 @@ let main () =
                 Util.log_info
                   "VM running detached (session %s, slot %d); state in %s"
                   session_id slot_n (Session.state_dir session);
-                Util.log_info "  attach:   vm-launcher attach %s" session_id;
-                Util.log_info "  stop:     vm-launcher down %s" session_id;
+                Util.log_info "  attach:   corral attach %s" session_id;
+                Util.log_info "  stop:     corral down %s" session_id;
                 Util.log_info "  console:  tail -f %s/console.log"
                   (Session.state_dir session)
               end
@@ -1695,7 +1699,7 @@ let main () =
     | None ->
         Util.log_error
           "VM booted but its attach.json is missing (%s); \
-           try `vm-launcher attach`" !state_dir_seen;
+           try `corral attach`" !state_dir_seen;
         exit 1
     | Some a ->
         if Ssh.wait_ready a then attach_here a

@@ -43,7 +43,7 @@ binary). The agent can read its own credentials, but with the host blocked it
 has no way to reach a connector. The proxy log shows the attempt:
 
 ```
-vm-egress-proxy: denied: CONNECT mcp-proxy.anthropic.com:443 (host not in allowlist)
+corral-egress-proxy: denied: CONNECT mcp-proxy.anthropic.com:443 (host not in allowlist)
 ```
 
 Blocking it costs nothing else. `/login` and token refresh use
@@ -77,5 +77,5 @@ the agent can change, though. Only the egress block is enforced from outside.
 # inside the guest
 echo $ENABLE_CLAUDEAI_MCP_SERVERS                 # false
 claude mcp list                                   # no "claude.ai …" entries
-grep mcp-proxy /etc/vm-launcher/egress-hosts      # no output
+grep mcp-proxy /etc/corral/egress-hosts      # no output
 ```

@@ -25,17 +25,17 @@ let instructions ?(backend = Microvm) ~(agent : Policy.agent) (p : Policy.t) =
   in
   let buf = Buffer.create 4096 in
   Buffer.add_string buf
-    (Printf.sprintf "# vm-launcher session (%s)\n\n" basename);
+    (Printf.sprintf "# corral session (%s)\n\n" basename);
   Buffer.add_string buf
     (if backend = Docker then
-       {|You are running inside a Docker/Podman container (vm-launcher) on this
+       {|You are running inside a Docker/Podman container (corral) on this
 machine. Some context that applies to this session specifically:
 
 ## Tools and conventions
 
 |}
      else if ct then
-       {|You are running inside an Apptainer container (vm-launcher), in a Slurm
+       {|You are running inside an Apptainer container (corral), in a Slurm
 job on a shared cluster. Some context that applies to this session
 specifically:
 
@@ -43,7 +43,7 @@ specifically:
 
 |}
      else
-       {|You are running inside a NixOS microVM (vm-launcher). Some context that
+       {|You are running inside a NixOS microVM (corral). Some context that
 applies to this session specifically:
 
 ## Tools and conventions
@@ -141,12 +141,12 @@ The proxy log is at `/var/log/tinyproxy.log`.
 
 ## What NOT to do
 
-- **`/etc/vm-launcher/microvm-loaded.json` is the resolved policy this
+- **`/etc/corral/microvm-loaded.json` is the resolved policy this
   container was started from** (egress mode, tools, binds, …) — it
   reflects any command-line overrides like `--egress`.
   (`microvm-loaded.ncl`, when present, is the verbatim source and does
   NOT show overrides.) Both are read-only; policy changes happen on the
-  host (`vm-launcher apptainer --policy PATH`), not in here.
+  host (`corral apptainer --policy PATH`), not in here.
 - **The toolset is fixed in the container image, built from
   `policy.tools`.** You can't add system-wide packages mid-session —
   there is no `nix` and the image is read-only.
@@ -157,12 +157,12 @@ The proxy log is at `/var/log/tinyproxy.log`.
 
 ## What NOT to do
 
-- **`/etc/vm-launcher/microvm-loaded.json` is the resolved policy this VM
+- **`/etc/corral/microvm-loaded.json` is the resolved policy this VM
   was built from** (egress mode, tools, shares, …) — it reflects any CLI
   overrides like `--egress`. (`microvm-loaded.ncl`, when present, is the
   verbatim source you passed and does NOT show overrides.) Both are
   mounted RO; policy changes happen on the host (typically via
-  `vm-launcher --policy PATH`), not in here.
+  `corral --policy PATH`), not in here.
 - **The system toolset is fixed at boot from `policy.tools`.** You can't
   add system-wide packages mid-session — `nix` isn't even in PATH, and
   the guest's /nix/store is a hermetic erofs image, not the host's.
@@ -182,7 +182,7 @@ The proxy log is at `/var/log/tinyproxy.log`.
    | _ -> ());
   let s = Buffer.contents buf in
   if backend = Docker then
-    let sub = "vm-launcher apptainer --policy" and by = "vm-launcher docker --policy" in
+    let sub = "corral apptainer --policy" and by = "corral docker --policy" in
     let n = String.length sub in
     let b = Buffer.create (String.length s) in
     let rec go i =

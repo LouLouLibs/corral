@@ -44,9 +44,9 @@ let secrets ~etc_dir (p : Policy.t) =
      proxy (also uid 1000 — the launcher's user) share an effective
      uid, so a stricter mode would block the bootstrap too. The
      actual defense for Proxy_only files is the tmpfs shadow that
-     the bootstrap unit puts over /etc/vm-launcher/proxy-secrets/
-     BEFORE any agent code runs (via systemd Before= vm-launcher-
-     startup-hooks / vm-launcher-session). The race window is closed
+     the bootstrap unit puts over /etc/corral/proxy-secrets/
+     BEFORE any agent code runs (via systemd Before= corral-
+     startup-hooks / corral-session). The race window is closed
      by ordering, not mode. *)
   let agent_dir = etc_dir ^ "/agent-secrets" in
   let proxy_dir = etc_dir ^ "/proxy-secrets" in
@@ -103,9 +103,9 @@ let proxy_ca ~etc_dir (ca : Proxy_ca.ca) =
      too (the agent's uid in the guest is also 1000 — they share
      virtiofsd, so mode bits can't distinguish them). The actual
      defense is unit ordering: bootstrap runs Before=
-     vm-launcher-startup-hooks/vm-launcher-session, so the tmpfs shadow lands
+     corral-startup-hooks/corral-session, so the tmpfs shadow lands
      before any agent process exists. After the shadow, even an
-     `ls /etc/vm-launcher/proxy-secrets/` from the agent returns
+     `ls /etc/corral/proxy-secrets/` from the agent returns
      Permission denied. *)
   let proxy_secrets = etc_dir ^ "/proxy-secrets" in
   (try Unix.mkdir proxy_secrets 0o700
@@ -131,7 +131,7 @@ let shell_escape_single_quoted s =
   Buffer.add_char buf '\'';
   Buffer.contents buf
 
-(* policy.env → /etc/vm-launcher/env-vars: a shell-source-able file
+(* policy.env → /etc/corral/env-vars: a shell-source-able file
    the guest's loginShellInit reads AFTER agent-secrets/. Order is
    contract: env can override a clashing name from secrets. *)
 let env_vars ~etc_dir (env : (string * string) list) =

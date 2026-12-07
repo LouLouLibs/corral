@@ -1,9 +1,9 @@
 # The container: Docker or Podman
 
 On a machine with neither KVM nor a Slurm cluster, such as a Linux laptop or
-a workstation, `vm-launcher docker` runs the same policy as a Docker or Podman
+a workstation, `corral docker` runs the same policy as a Docker or Podman
 container (#24). It is the [Apptainer](../container/index.md) cage run by a
-different runtime: the same image, the same staged `/etc/vm-launcher`, the
+different runtime: the same image, the same staged `/etc/corral`, the
 same binds and the same egress fence.
 
 ## The image
@@ -14,12 +14,12 @@ docker archive. Load it once, or let the launcher load it on first use from
 `docker.archive`:
 
 ```bash
-vm-launcher docker --policy envs/vm/docker.ncl --print-policy > site/policy.json
+corral docker --policy envs/vm/docker.ncl --print-policy > site/policy.json
 nix build .#agent-image                  # result: a docker archive
 podman load -i result                    # or docker load -i result
 ```
 
-The image carries `/etc/vm-launcher-image.json`, and `up` checks it against
+The image carries `/etc/corral-image.json`, and `up` checks it against
 the policy before it starts anything, as `--submit` does for Apptainer.
 
 ## Host settings: the `docker` section
@@ -46,11 +46,11 @@ Each field has a flag of the same name (`--image`, `--archive`,
 ## Start, reconnect, stop
 
 ```bash
-vm-launcher docker --policy envs/vm/docker.ncl --print          # the commands, nothing run
-vm-launcher docker --policy envs/vm/docker.ncl up               # start, wait, open a shell
-vm-launcher docker --policy envs/vm/docker.ncl up --detach      # start, wait, return
-vm-launcher docker --policy envs/vm/docker.ncl shell            # another shell
-vm-launcher docker --policy envs/vm/docker.ncl down             # stop and remove both containers
+corral docker --policy envs/vm/docker.ncl --print          # the commands, nothing run
+corral docker --policy envs/vm/docker.ncl up               # start, wait, open a shell
+corral docker --policy envs/vm/docker.ncl up --detach      # start, wait, return
+corral docker --policy envs/vm/docker.ncl shell            # another shell
+corral docker --policy envs/vm/docker.ncl down             # stop and remove both containers
 ```
 
 `up` stages `<stateDir>/docker/`, starts the proxy, waits for its socket,
@@ -62,11 +62,11 @@ time limit: it lives until `down`, or until the runtime stops it.
 
 | container | network | runs |
 |---|---|---|
-| `vml-<hostname>-proxy` | the host's (`--network host`) | `vm-egress-proxy`: the allowlist, the MITM CA, secret injection |
-| `vml-<hostname>` | none (`--network none`) | the cage: `init.sh`, then `sleep`; your shells and agents |
+| `corral-<hostname>-proxy` | the host's (`--network host`) | `corral-egress-proxy`: the allowlist, the MITM CA, secret injection |
+| `corral-<hostname>` | none (`--network none`) | the cage: `init.sh`, then `sleep`; your shells and agents |
 
 They share `<stateDir>/docker/run`, where the proxy listens on a unix
-socket. Inside the cage, `vm-egress-proxy --relay-from 127.0.0.1:3128`
+socket. Inside the cage, `corral-egress-proxy --relay-from 127.0.0.1:3128`
 forwards to it, and the login profile sets `HTTPS_PROXY`. The cage has
 no other route out, so the allowlist is enforced, not advisory.
 `--egress airgap` starts no proxy; `--egress unfenced` gives the cage
@@ -75,7 +75,7 @@ the host's network.
 What only the proxy may read (the MITM CA's key, proxy-scoped secrets)
 is moved out of the staged `etc/` into `<stateDir>/docker/proxy/`, which
 only the proxy container mounts, at `/proxy`. The cage's
-`/etc/vm-launcher` does not contain them at all.
+`/etc/corral` does not contain them at all.
 
 Both containers run with `--cap-drop ALL` and `no-new-privileges`. The
 cage's root filesystem is read-only, with tmpfs on `/tmp` and `/var/tmp`.

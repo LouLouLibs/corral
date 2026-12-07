@@ -35,7 +35,7 @@ val read_file_trimmed : string -> string
     the destination fd is [O_CLOEXEC]). *)
 val copy_file : ?perm:int -> string -> string -> unit
 
-(** Value of [VM_LAUNCHER_NIXOS_CONFIG], or ["vmLauncher"] when unset
+(** Value of [CORRAL_NIXOS_CONFIG], or ["corral"] when unset
     / empty. Used by the launcher AND by [Validate] when constructing
     the nix expression that probes [pkgs]. *)
 val nixos_config_attr : unit -> string
@@ -57,7 +57,7 @@ val subprocess_capture_stdout :
   unit ->
   Unix.process_status * string
 
-(** Colored stderr loggers with a "vm-launcher:" tag + message (newline
+(** Colored stderr loggers with a "corral:" tag + message (newline
     + flush). ANSI is emitted only when stderr is a terminal and
     [NO_COLOR] is unset; otherwise the line is plain
     ["<name>: " ^ message], byte-identical to the historical prefix (so

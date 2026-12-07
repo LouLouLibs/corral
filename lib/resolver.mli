@@ -12,7 +12,7 @@ type policy_source =
     When no [--policy] is given, the binary auto-discovers a
     convention-based file under the project root (see {!discover_policy});
     only if that finds nothing does it fall back to [Default]. A user can
-    always name a file explicitly with [vm-launcher --policy PATH]. *)
+    always name a file explicitly with [corral --policy PATH]. *)
 
 val find_project_root : ?cwd:string -> unit -> string
 (** [git rev-parse --show-toplevel] in [cwd] (default: [Sys.getcwd ()]),
@@ -68,33 +68,33 @@ val host_git_identity : unit -> string option * string option
 
 val marker_email : string -> string
 (** ["alice@example.com"] → ["alice+vmlaunch@example.com"].
-    Falls back to ["vm-launcher@localhost"] for malformed input.
+    Falls back to ["corral@localhost"] for malformed input.
     Exposed because the marker scheme is part of the user-visible
     contract (commits made inside the VM look like
-    "[name] (vm-launcher) <alice+vmlaunch@example.com>"). *)
+    "[name] (corral) <alice+vmlaunch@example.com>"). *)
 
 val resolve_git_identity :
   policy_git:Policy.git_identity ->
   host_name:string option ->
   host_email:string option ->
   Policy.git_identity
-(** Fill blank [name] / [email] from host values + vm-launcher markers
-    ([" (vm-launcher)"] suffix on name, [marker_email] on
+(** Fill blank [name] / [email] from host values + corral markers
+    ([" (corral)"] suffix on name, [marker_email] on
     email). Leaves [allowed_github_orgs] alone. *)
 
 val sanitize_hostname : string -> string
 (** RFC-1123 sanitization: lowercase, replace non-[a-z0-9] runs with a
     single ['-'], strip leading + trailing ['-'], fallback to
-    ["vmlauncher"] if the result is empty. Used to derive a default
+    ["corral"] if the result is empty. Used to derive a default
     [guest.hostname] from a project basename — MyProject →
     myproject, other_project.workdir → other-project-workdir,
-    [".env"] → "env" (no leading dash), ["."] → "vmlauncher". *)
+    [".env"] → "env" (no leading dash), ["."] → "corral". *)
 
 val sanitize_username : string -> string
 (** Linux-username sanitization (loosely POSIX
     [[a-z_][a-z0-9_-]*], 32 chars): lowercase, replace non-
     [a-z0-9_-] with [-], collapse runs, strip leading/trailing [-],
-    truncate to 32 chars, fallback to ["vmlauncher"] if empty. *)
+    truncate to 32 chars, fallback to ["corral"] if empty. *)
 
 val resolve_guest :
   policy_guest:Policy.guest ->
@@ -104,7 +104,7 @@ val resolve_guest :
 (** Fill blank [hostname] / [username] from defaults:
     - [hostname]: [sanitize_hostname (Filename.basename project)].
     - [username]: [sanitize_username (host_user ^ "-vm")], or
-      ["vmlauncher"] when [host_user] is [None] or empty. *)
+      ["corral"] when [host_user] is [None] or empty. *)
 
 val glob_segment_matches : string -> string -> bool
 (** [glob_segment_matches pat name]: does one path segment [name] match

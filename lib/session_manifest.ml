@@ -9,7 +9,7 @@ type t = {
   flake_path : string option;
   flake_rev : string option;
   flake_dirty : bool;
-  vm_launcher_store_path : string option;
+  corral_store_path : string option;
   hostname : string;
   user : string;
   project : string;
@@ -142,7 +142,7 @@ let build ~id ~launch_cwd ~slot ~(source : Resolver.policy_source)
     | Override path -> Some path, sha256_file path
   in
   let flake_path =
-    match Sys.getenv_opt "VM_LAUNCHER_FLAKE" with
+    match Sys.getenv_opt "CORRAL_FLAKE" with
     | Some s when s <> "" -> Some s
     | _ -> None
   in
@@ -167,7 +167,7 @@ let build ~id ~launch_cwd ~slot ~(source : Resolver.policy_source)
     flake_path;
     flake_rev;
     flake_dirty;
-    vm_launcher_store_path = self_exe ();
+    corral_store_path = self_exe ();
     hostname = hostname ();
     user = username ();
     project = policy.project;
@@ -196,8 +196,8 @@ let to_json (m : t) : Yojson.Safe.t =
       "rev",               opt_json_str m.flake_rev;
       "dirty",             `Bool m.flake_dirty;
     ];
-    "vm_launcher", `Assoc [
-      "store_path",        opt_json_str m.vm_launcher_store_path;
+    "corral", `Assoc [
+      "store_path",        opt_json_str m.corral_store_path;
     ];
     "host", `Assoc [
       "hostname",          `String m.hostname;

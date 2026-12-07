@@ -1,4 +1,4 @@
-(* vm-launcher clean — delete finished sessions.
+(* corral clean — delete finished sessions.
 
    Per session ID, three artifacts can exist; clean removes whichever
    are present:
@@ -131,7 +131,7 @@ let clean_one ~xdg_state_home ~state_base ~live_by_id id =
       Error
         (Printf.sprintf
            "%s: its VM is still running — not cleaned. Stop it first \
-            (`vm-launcher down %s`, or Ctrl-D in its own terminal if it \
+            (`corral down %s`, or Ctrl-D in its own terminal if it \
              is in the foreground)" id id)
   | _ ->
       if (not reg_exists) && live = None then

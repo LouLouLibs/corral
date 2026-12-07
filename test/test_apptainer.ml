@@ -3,7 +3,7 @@
    here runs apptainer or Slurm; the scripts are only syntax-checked
    with [bash -n]. *)
 
-open Vm_launcher_lib
+open Corral_lib
 
 let read_file path =
   let ic = open_in path in
@@ -39,8 +39,8 @@ let policy ?(mode = Policy.Allowlist) () =
 
 let opts ?gpu ?(exclude = []) ?(extra_binds = []) () : Apptainer.opts =
   { image = "/images/tools.sif"; state_dir = "/state/myproject";
-    instance = "vml-myhost"; project = "/data/myproject"; time = Some "1-00:00:00";
-    partition = Some "small"; account = None; gpu; exclude; extra_binds }
+    instance = "corral-myhost"; project = "/data/myproject"; time = Some "1-00:00:00";
+    partition = Some "small"; account = None; gpu; exclude; job_name = None; extra_binds }
 
 let bash_n label script =
   let f = Filename.temp_file "apptainer-test" ".sh" in
@@ -64,14 +64,14 @@ let test_binds_order () =
   let cfg = List.find (fun (b : Apptainer.bind) -> b.src = "/home/alice/.claude") bs in
   check "agent config bound ro" cfg.ro;
   check "etc bound ro"
-    (List.exists (fun (b : Apptainer.bind) -> b.dst = "/etc/vm-launcher" && b.ro) bs);
+    (List.exists (fun (b : Apptainer.bind) -> b.dst = "/etc/corral" && b.ro) bs);
   check "proxy CA key shadowed when fenced"
     (List.exists
        (fun (b : Apptainer.bind) ->
-         b.dst = "/etc/vm-launcher/proxy-ca-key.pem" && b.src = "/dev/null")
+         b.dst = "/etc/corral/proxy-ca-key.pem" && b.src = "/dev/null")
        bs);
   check "run dir rw"
-    (List.exists (fun (b : Apptainer.bind) -> b.dst = "/run/vm-launcher" && not b.ro) bs)
+    (List.exists (fun (b : Apptainer.bind) -> b.dst = "/run/corral" && not b.ro) bs)
 
 let test_binds_hidden_and_extra () =
   let p = policy () in
@@ -105,12 +105,12 @@ let test_job_fenced () =
   check "no account line" (not (contains "--account" j));
   check "cage has no network" (contains "'--net' '--network' 'none'" j);
   check "host proxy on a unix socket"
-    (contains "vm-egress-proxy '--listen' 'unix:/run/vm-launcher/egress.sock'" j);
+    (contains "corral-egress-proxy '--listen' 'unix:/run/corral/egress.sock'" j);
   check "proxy gets the host's DNS"
     (contains "--bind /etc/resolv.conf:/etc/resolv.conf:ro" j
      && index_of "/etc/resolv.conf" j < index_of "apptainer instance run" j);
   check "proxy before the cage"
-    (index_of "vm-egress-proxy" j < index_of "apptainer instance run" j);
+    (index_of "corral-egress-proxy" j < index_of "apptainer instance run" j);
   check "hostname" (contains "'--hostname' 'myhost'" j);
   check "home" (contains "'/state/myproject/apptainer/home:/home/alice-vm'" j);
   check "no GPU" (not (contains "--nv" j));
@@ -131,7 +131,7 @@ let test_job_unfenced_gpu () =
   let p = policy ~mode:Policy.Unrestricted () in
   let j = Apptainer.job_script p (opts ~gpu:"gpu:1" ()) in
   bash_n "job unfenced" j;
-  check "no proxy" (not (contains "vm-egress-proxy" j));
+  check "no proxy" (not (contains "corral-egress-proxy" j));
   check "host network" (not (contains "'--network' 'none'" j));
   check "gres" (contains "#SBATCH --gres=gpu:1" j);
   check "nv" (contains "'--nv'" j)
@@ -140,7 +140,7 @@ let test_job_airgap () =
   let p = policy ~mode:Policy.Airgap () in
   let j = Apptainer.job_script p (opts ()) in
   check "airgap: no network" (contains "'--network' 'none'" j);
-  check "airgap: no proxy" (not (contains "vm-egress-proxy" j))
+  check "airgap: no proxy" (not (contains "corral-egress-proxy" j))
 
 let test_profile () =
   let p = policy () in
@@ -150,7 +150,7 @@ let test_profile () =
   check "CA bundle" (contains "SSL_CERT_FILE=/tmp/vm-ca-bundle.crt" pr);
   check "env after secrets"
     (index_of "agent-secrets" pr < index_of "env-vars" pr);
-  check "system gitconfig" (contains "GIT_CONFIG_SYSTEM=/etc/vm-launcher/gitconfig" pr);
+  check "system gitconfig" (contains "GIT_CONFIG_SYSTEM=/etc/corral/gitconfig" pr);
   let pu = Apptainer.profile (policy ~mode:Policy.Unrestricted ()) in
   check "no proxy env unfenced" (not (contains "HTTPS_PROXY" pu));
   let pj = Apptainer.profile { p with tools = "julia-bin" :: p.tools } in
@@ -177,11 +177,11 @@ let test_init () =
   let i = Apptainer.init_script p in
   bash_n "init" i;
   check "relay to the host socket"
-    (contains "--relay-to unix:/run/vm-launcher/egress.sock" i);
+    (contains "--relay-to unix:/run/corral/egress.sock" i);
   check "startup quoted" (contains "bash -c 'echo '\\''hi'\\'''" i);
   check "block exits" (contains "exit 1" i);
-  check "ready after startup" (index_of "make setup" i < index_of "echo ok > /run/vm-launcher/ready" i);
-  check "instructions assembled" (contains "/etc/vm-launcher/instructions/claude/CLAUDE.md" i);
+  check "ready after startup" (index_of "make setup" i < index_of "echo ok > /run/corral/ready" i);
+  check "instructions assembled" (contains "/etc/corral/instructions/claude/CLAUDE.md" i);
   check "sleeps last" (contains "exec sleep infinity" i)
 
 (* --print never runs Boot.prepare_host_paths, which is what fills in
@@ -223,7 +223,8 @@ let test_policy_section () =
   let j =
     with_section
       {|{ "image": "/i.sif", "slurm": { "account": "a", "partition": "", "time": "1:00:00", "gpu": "",
-                                    "exclude": [ "n1", "" ], "excludeLaunchNode": false },
+                                    "exclude": [ "n1", "" ], "excludeLaunchNode": false,
+                                    "jobName": "corral-myproj" },
           "binds": [ { "source": "/c", "target": "", "readOnly": true, "optional": false },
                      { "source": "/s", "target": "/opt/s", "readOnly": false, "optional": true } ],
           "env": { "SITE": "x" } }|}
@@ -238,6 +239,10 @@ let test_policy_section () =
      | _ -> false);
   check "env" (a.site_env = [ ("SITE", "x") ]);
   check "exclude, empty names dropped" (a.exclude = [ "n1" ] && not a.exclude_launch_node);
+  check "job name" (a.job_name = Some "corral-myproj");
+  check "job name in the header, else the instance"
+    (contains "#SBATCH --job-name=corral-myproj\n" (Apptainer.job_script p { (opts ()) with job_name = Some "corral-myproj" })
+     && contains "#SBATCH --job-name=corral-myhost\n" (Apptainer.job_script p (opts ())));
   check "exclude in the job header"
     (let j = Apptainer.job_script p (opts ~exclude:[ "n1"; "n2" ] ()) in
      contains "#SBATCH --exclude=n1,n2" j

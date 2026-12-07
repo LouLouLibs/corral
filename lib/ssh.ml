@@ -1,4 +1,4 @@
-(* Per-session ssh material for `vm-launcher attach`.
+(* Per-session ssh material for `corral attach`.
 
    The guest runs sshd bound to its slot address on the host-only tap
    network. Everything here exists so that attaching needs no operator
@@ -26,7 +26,7 @@ type attach_info = {
 }
 
 (* Guest address of a slot: the host owns 10.42.<slot>.1, the guest
-   .2 (see the host's vm-launcher module + _guest.nix). *)
+   .2 (see the host's corral module + _guest.nix). *)
 let guest_ip ~slot = Printf.sprintf "10.42.%d.2" slot
 
 let run_quiet prog args =
@@ -71,8 +71,8 @@ let generate ~state_dir ~etc_dir ~slot =
         (fun f -> if Sys.file_exists f then Sys.remove f)
         [ p; p ^ ".pub" ])
     [ client; host ];
-  keygen ~path:client ~comment:"vm-launcher-attach";
-  keygen ~path:host ~comment:"vm-launcher-guest-host-key";
+  keygen ~path:client ~comment:"corral-attach";
+  keygen ~path:host ~comment:"corral-guest-host-key";
 
   let ssh_etc = etc_dir ^ "/ssh" in
   Util.mkdir_p ~perm:0o755 ssh_etc;
@@ -89,7 +89,7 @@ let generate ~state_dir ~etc_dir ~slot =
   Util.write_file (state_dir ^ "/known_hosts")
     (Printf.sprintf "%s %s\n" (guest_ip ~slot) pub)
 
-(* attach.json: what `vm-launcher attach` needs to reach a running
+(* attach.json: what `corral attach` needs to reach a running
    session, written next to the rest of the session state. *)
 
 let attach_path ~state_dir = state_dir ^ "/attach.json"

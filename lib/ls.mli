@@ -1,4 +1,4 @@
-(** [vm-launcher ls] — list past + currently-running VM sessions.
+(** [corral ls] — list past + currently-running VM sessions.
 
     Reads the global session registry at
     [<xdg_state_home>/microvm/sessions/<id>/manifest.json] (canonical
@@ -23,14 +23,14 @@ val run :
     a fresh box with no launches yet is a normal case.
 
     Shows the newest 10 sessions by default; a trailing
-    ["... N more (vm-launcher ls --all)"] line points at the rest.
+    ["... N more (corral ls --all)"] line points at the rest.
     [?all] (default [false]) lifts the cap.
 
     The SIZE column is the nix closure size of the guest image the
     session booted ([runner] block in the manifest, recorded
     post-build). The closure is shared between sessions built from
     the same config and reclaimed by [nix store gc] — not by
-    [vm-launcher clean] — so the column reads "-" once the store path
+    [corral clean] — so the column reads "-" once the store path
     is gone (and for pre-v0.2.4 manifests that never recorded it).
 
     A stale row whose runner the kernel OOM-killed is marked [OOM] in
@@ -75,7 +75,7 @@ val attached_clients : known_hosts:string -> string list
     with no terminal (a scripted [ssh host cmd]).
 
     Found by scanning /proc for ssh processes carrying that path — every
-    [vm-launcher attach] passes it via [-o UserKnownHostsFile], and the
+    [corral attach] passes it via [-o UserKnownHostsFile], and the
     path is unique per session. argv[0] must actually be ssh: a shell or
     editor merely MENTIONING the path would otherwise be counted as an
     attached shell. *)

@@ -13,7 +13,7 @@
        tasks share lands on inside the RO auth bind). Seed
        [.claude.json] from the host on first run iff [auth = Bind].}
     {- Write [<state>/policy.json] (the guest reads this through
-       [VM_LAUNCHER_POLICY_JSON] at nix-build time).}
+       [CORRAL_POLICY_JSON] at nix-build time).}
     {- [nix build] the runner closure.}
     {- Validate every share source exists ([virtiofsd] silently fails
        otherwise — cloud-hypervisor times out 60s later).}
@@ -57,12 +57,12 @@ val run :
     before any virtiofsd spawns, with the built runner's store path
     and its closure size (via [nix path-info -S]; [None] if that
     probe failed). main.ml uses it to amend the session manifest
-    ([Session_manifest.record_runner]) so [vm-launcher ls] can show
+    ([Session_manifest.record_runner]) so [corral ls] can show
     the guest image's size. Exceptions out of the callback are
     swallowed — it must never stop a boot.
 
     [?fast] (default [false]): when [true], exports
-    [VM_LAUNCHER_FAST=1] in the env around [nix build]. The
+    [CORRAL_FAST=1] in the env around [nix build]. The
     guest's [_guest.nix] reads it and drops the single-threaded
     [-Efragments]/[-Ededupe] flags from [microvm.storeDiskErofsFlags],
     so [mkfs.erofs] uses all cores. ~10–30% larger image, but the

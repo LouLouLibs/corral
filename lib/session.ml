@@ -106,7 +106,7 @@ let with_state ~state_base ~keep_state ~f =
 (* --- Network slot pool (per-session networking) ---
 
    The host provisions one tap per slot (vm-tap<i>, the host's
-   vm-launcher module); each slot owns its own subnet, MAC, and
+   corral module); each slot owns its own subnet, MAC, and
    current-session-<i> symlink, so concurrent sessions share NO
    network identity. The pool is DISCOVERED, not configured: the set
    of vm-tap<i> devices on the host is the capacity. Launcher and
@@ -123,11 +123,11 @@ let with_state ~state_base ~keep_state ~f =
    automatically. *)
 
 let discover_slots () =
-  (* VM_LAUNCHER_SLOT_POOL="0 1" overrides discovery: the nix build
+  (* CORRAL_SLOT_POOL="0 1" overrides discovery: the nix build
      sandbox has no taps (its checkPhase runs the CLI tests, which
      drive the real boot path up to the first nix call), and dev
      setups may want a fake pool. Production relies on discovery. *)
-  match Sys.getenv_opt "VM_LAUNCHER_SLOT_POOL" with
+  match Sys.getenv_opt "CORRAL_SLOT_POOL" with
   | Some s when String.trim s <> "" ->
     String.split_on_char ' ' s
     |> List.filter_map int_of_string_opt
@@ -162,7 +162,7 @@ let describe_slot_holder ~state_base i =
     with _ -> None
   in
   match pid with
-  | None -> "another vm-launcher session"
+  | None -> "another corral session"
   | Some p ->
     let project =
       try
@@ -177,7 +177,7 @@ let describe_slot_holder ~state_base i =
     in
     (match project with
      | Some name -> Printf.sprintf "%s (pid %d)" name p
-     | None -> Printf.sprintf "another vm-launcher session (pid %d)" p)
+     | None -> Printf.sprintf "another corral session (pid %d)" p)
 
 (* Detached sessions cannot hold their slot with the lock: fcntl
    locks are NOT inherited across fork, so the lock dies with the
@@ -239,7 +239,7 @@ let acquire_slot ?slots t =
   if slots = [] then
     failwith
       "no vm-tap<N> network devices found on this host — the \
-       host's vm-launcher NixOS module provisions the slot pool; is \
+       host's corral NixOS module provisions the slot pool; is \
        it active?";
   let try_all () =
     List.find_opt (try_take_slot ~state_base:t.state_base) slots

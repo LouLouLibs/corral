@@ -1,12 +1,12 @@
 # Host-side NixOS module: everything a host must provide before
-# `vm-launcher` can boot a guest.
+# `corral` can boot a guest.
 #
 #   - the launcher on PATH, wrapped with the tools it shells out to, plus
-#     the Nickel policy contract at /run/current-system/sw/share/vm-launcher/
+#     the Nickel policy contract at /run/current-system/sw/share/corral/
 #   - kernel modules for tap-backed microVMs
 #   - a pool of persistent tap devices, one per concurrent session, each
 #     NAT'd out the host's default route
-#   - /run/vm-launcher, the per-session state base, owned by the operator
+#   - /run/corral, the per-session state base, owned by the operator
 #
 # The slot layout is fixed by the launcher and the guest: slot i owns
 # vm-tap<i>, 10.42.<i>.0/24 (host .1, guest .2). Only the pool SIZE is a
@@ -20,28 +20,28 @@
 #
 # Site-specific additions stay in the site's own config: a tailnet
 # upstream for the egress proxy (host listener + firewall rule, plus the
-# guest's `vmLauncher.egress.upstreams`), networkd wait-online tweaks on a
+# guest's `corral.egress.upstreams`), networkd wait-online tweaks on a
 # NetworkManager host, extra guest layers via `mkGuest`.
 { self }:
 { config, lib, pkgs, ... }:
 let
-  cfg = config.services.vm-launcher;
+  cfg = config.services.corral;
   system = pkgs.stdenv.hostPlatform.system;
 
-  wrapped = pkgs.runCommand "vm-launcher-wrapped"
+  wrapped = pkgs.runCommand "corral-wrapped"
     { nativeBuildInputs = [ pkgs.makeWrapper ]; }
     ''
-      mkdir -p $out/bin $out/share/vm-launcher $out/share/zsh/site-functions
-      ln -s ${cfg.package}/bin/vm-egress-proxy $out/bin/vm-egress-proxy
-      makeWrapper ${cfg.package}/bin/vm-launcher $out/bin/vm-launcher \
+      mkdir -p $out/bin $out/share/corral $out/share/zsh/site-functions
+      ln -s ${cfg.package}/bin/corral-egress-proxy $out/bin/corral-egress-proxy
+      makeWrapper ${cfg.package}/bin/corral $out/bin/corral \
         --prefix PATH : ${lib.makeBinPath cfg.runtimePackages} \
         ${lib.optionalString (cfg.flake != null)
-            "--set-default VM_LAUNCHER_FLAKE ${lib.escapeShellArg cfg.flake}"}
-      cp ${cfg.contract} $out/share/vm-launcher/contract.ncl
+            "--set-default CORRAL_FLAKE ${lib.escapeShellArg cfg.flake}"}
+      cp ${cfg.contract} $out/share/corral/contract.ncl
       # What lands on PATH is this wrapper, not the package, so forward
       # the completion or programs.zsh.enableCompletion never sees it.
-      ln -s ${cfg.package}/share/zsh/site-functions/_vm-launcher \
-        $out/share/zsh/site-functions/_vm-launcher
+      ln -s ${cfg.package}/share/zsh/site-functions/_corral \
+        $out/share/zsh/site-functions/_corral
     '';
 
   slots = builtins.genList builtins.toString cfg.slots;
@@ -49,22 +49,22 @@ let
     lib.listToAttrs (map (s: { name = "20-vm-tap${s}"; value = f s; }) slots);
 in
 {
-  options.services.vm-launcher = {
-    enable = lib.mkEnableOption "the vm-launcher host side (tap pool, NAT, wrapped launcher)";
+  options.services.corral = {
+    enable = lib.mkEnableOption "the corral host side (tap pool, NAT, wrapped launcher)";
 
     user = lib.mkOption {
       type = lib.types.str;
       example = "alice";
       description = ''
-        The operator who runs `vm-launcher`. Owns the tap devices (so they
-        open without root) and /run/vm-launcher.
+        The operator who runs `corral`. Owns the tap devices (so they
+        open without root) and /run/corral.
       '';
     };
 
     group = lib.mkOption {
       type = lib.types.str;
       default = "users";
-      description = "Group owning /run/vm-launcher.";
+      description = "Group owning /run/corral.";
     };
 
     slots = lib.mkOption {
@@ -78,18 +78,18 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${system}.vm-launcher;
-      defaultText = lib.literalExpression "vm-launcher.packages.\${system}.vm-launcher";
-      description = "The vm-launcher package (ships vm-launcher and vm-egress-proxy).";
+      default = self.packages.${system}.corral;
+      defaultText = lib.literalExpression "corral.packages.\${system}.corral";
+      description = "The corral package (ships corral and corral-egress-proxy).";
     };
 
     contract = lib.mkOption {
       type = lib.types.path;
       default = "${self}/policy/contract.ncl";
-      defaultText = lib.literalExpression ''"''${vm-launcher}/policy/contract.ncl"'';
+      defaultText = lib.literalExpression ''"''${corral}/policy/contract.ncl"'';
       description = ''
         The Nickel policy contract, installed at
-        /run/current-system/sw/share/vm-launcher/contract.ncl for policies
+        /run/current-system/sw/share/corral/contract.ncl for policies
         to import. Must match {option}`package`.
       '';
     };
@@ -100,7 +100,7 @@ in
       example = "/etc/nixos";
       description = ''
         Flake the launcher builds the guest from (it must export
-        `nixosConfigurations.vmLauncher`, e.g. via `mkGuest`). `null` keeps
+        `nixosConfigurations.corral`, e.g. via `mkGuest`). `null` keeps
         the package's default: this repo's base guest. Set it when your
         site extends the guest.
       '';
@@ -159,7 +159,7 @@ in
     '';
 
     systemd.tmpfiles.rules = [
-      "d /run/vm-launcher 0755 ${cfg.user} ${cfg.group} -"
+      "d /run/corral 0755 ${cfg.user} ${cfg.group} -"
     ];
   };
 }

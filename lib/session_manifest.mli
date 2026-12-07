@@ -9,7 +9,7 @@
       session dir, scoped to the project, so per-project [ls] gives
       you that project's session history.
     - [<etc_dir>/session-id] — staged into the guest at
-      [/etc/vm-launcher/session-id]; just the ID string, no newline.
+      [/etc/corral/session-id]; just the ID string, no newline.
 
     Naming intent: "Session_manifest" not "Session" — [lib/session.ml]
     already owns the per-launch state dir lifecycle, and that's a
@@ -31,10 +31,10 @@ type t = {
           for the built-in default or if [sha256sum] isn't on PATH. *)
   policy_json : Yojson.Safe.t;
       (** The fully resolved [Policy.t] as JSON — the same shape the
-          guest sees via [VM_LAUNCHER_POLICY_JSON]. Embedding (not linking)
+          guest sees via [CORRAL_POLICY_JSON]. Embedding (not linking)
           means you can replay a session from the manifest alone. *)
   flake_path : string option;
-      (** [$VM_LAUNCHER_FLAKE] at launch, when set. *)
+      (** [$CORRAL_FLAKE] at launch, when set. *)
   flake_rev : string option;
       (** [git rev-parse HEAD] inside [flake_path] when it's a git
           working tree. [None] otherwise (no flake, not a git repo,
@@ -43,7 +43,7 @@ type t = {
       (** Whether [flake_path] had uncommitted changes at launch.
           Useful for "I can't reproduce this and the launcher was on
           a dirty tree" forensics. [false] when not a git tree. *)
-  vm_launcher_store_path : string option;
+  corral_store_path : string option;
       (** Resolved [/proc/self/exe], which on NixOS is the [/nix/store]
           path of the running launcher binary. Identifies the exact
           build that produced the session. [None] off Linux or if
@@ -70,7 +70,7 @@ val build :
   t
 (** Populate every field from environment + the resolved policy.
     Shells out to [git] (twice: HEAD + porcelain) when
-    [$VM_LAUNCHER_FLAKE] is set; failures degrade to [None]/[false]
+    [$CORRAL_FLAKE] is set; failures degrade to [None]/[false]
     instead of raising — a missing git binary is not a launch error. *)
 
 val to_json : t -> Yojson.Safe.t
@@ -120,6 +120,6 @@ val record_runner :
     the built runner's store path and (when [nix path-info] could be
     parsed) its closure size in bytes. Called from the boot path once
     [nix build] returns — that's the earliest the values exist.
-    [vm-launcher ls] reads the block back for its SIZE column.
+    [corral ls] reads the block back for its SIZE column.
     Best-effort: any read/parse/write failure is swallowed; the
     manifest is forensic, never load-bearing for the boot. *)

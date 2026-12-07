@@ -1,7 +1,7 @@
-(* vm-egress-proxy: HTTPS-CONNECT egress proxy for the vm-launcher guest.
+(* corral-egress-proxy: HTTPS-CONNECT egress proxy for the corral guest.
 
    Listens on 127.0.0.1:3128, accepts HTTP CONNECT, gates by hostname-
-   suffix allowlist (from /etc/vm-launcher/egress-hosts), tunnels raw
+   suffix allowlist (from /etc/corral/egress-hosts), tunnels raw
    TCP to the target or — for chained suffixes — through an upstream
    HTTP proxy (e.g. the tailscaled outbound chain for
    *.example.ts.net).
@@ -12,7 +12,7 @@
    upstream. Otherwise the tunnel is opaque end-to-end. *)
 
 open Lwt.Infix
-open Vm_launcher_lib
+open Corral_lib
 
 (* CONNECT is one ASCII line + headers up to a blank line; cohttp's
    Request.read in v6 wants its own channel type and adds friction.
@@ -28,13 +28,13 @@ let drain_headers ic =
   loop ()
 
 let log fmt =
-  Printf.ksprintf (fun s -> prerr_endline ("vm-egress-proxy: " ^ s)) fmt
+  Printf.ksprintf (fun s -> prerr_endline ("corral-egress-proxy: " ^ s)) fmt
 
 (* ---------- CLI ---------- *)
 
 let port = ref 3128
 let listen_addr = ref "127.0.0.1"
-let egress_hosts_path = ref "/etc/vm-launcher/egress-hosts"
+let egress_hosts_path = ref "/etc/corral/egress-hosts"
 let upstream_rules : Proxy_lib.upstream_rule list ref = ref []
 (* MITM termination on hosts with a configured proxyAuth rule. Keys
    are loaded once at startup; the CA signs per-host leaf certs on
@@ -60,19 +60,19 @@ let relay_to = ref ""
 let allowed_connect_ports = [ 443 ]
 
 let help_text =
-  {|vm-egress-proxy: HTTPS-CONNECT egress proxy for the vm-launcher guest.
+  {|corral-egress-proxy: HTTPS-CONNECT egress proxy for the corral guest.
 
 Usage:
-  vm-egress-proxy [--port PORT] [--listen ADDR] [--egress-hosts PATH]
+  corral-egress-proxy [--port PORT] [--listen ADDR] [--egress-hosts PATH]
             [--upstream SUFFIX=HOST:PORT ...]
             [--proxy-ca-cert PATH --proxy-ca-key PATH
              --proxy-auth HOST=HEADER:TEMPLATE ... --secret-dir PATH]
-  vm-egress-proxy --gen-ca --proxy-ca-cert PATH --proxy-ca-key PATH
+  corral-egress-proxy --gen-ca --proxy-ca-cert PATH --proxy-ca-key PATH
 
   --port PORT          listen port (default 3128)
   --listen ADDR        bind address (default 127.0.0.1), or unix:PATH for a
                        socket file (created 0600; --port is then unused)
-  --egress-hosts PATH  hostname-allowlist file (default /etc/vm-launcher/egress-hosts).
+  --egress-hosts PATH  hostname-allowlist file (default /etc/corral/egress-hosts).
                        One hostname per line; blank + #-comment lines ignored.
                        Match is domain-suffix: an entry "foo.com" allows
                        "foo.com" and "*.foo.com" but NOT "evilfoo.com".
@@ -107,7 +107,7 @@ MITM header injection:
                        generate the CA themselves.
 
 Relay (no proxying, no allowlist; for a network-less container):
-  vm-egress-proxy --relay-from HOST:PORT --relay-to unix:PATH
+  corral-egress-proxy --relay-from HOST:PORT --relay-to unix:PATH
                        listen on HOST:PORT and copy each connection
                        byte-for-byte to the unix socket PATH, where the
                        real proxy listens.
@@ -202,7 +202,7 @@ let load_secret_dir dir =
   let h, warnings =
     try Proxy_lib.load_secret_dir ~dir
     with Failure msg ->
-      Printf.eprintf "vm-egress-proxy: %s\n" msg; exit 1
+      Printf.eprintf "corral-egress-proxy: %s\n" msg; exit 1
   in
   List.iter (fun w -> log "%s" w) warnings;
   h
@@ -415,17 +415,17 @@ let run_relay ~from ~to_path =
 let do_gen_ca () =
   if !proxy_ca_cert_path = "" || !proxy_ca_key_path = "" then begin
     Printf.eprintf
-      "vm-egress-proxy: --gen-ca requires both --proxy-ca-cert and --proxy-ca-key\n";
+      "corral-egress-proxy: --gen-ca requires both --proxy-ca-cert and --proxy-ca-key\n";
     exit 2
   end;
   (* Refuse to overwrite — protects against the obvious "oops, my key". *)
   if Sys.file_exists !proxy_ca_cert_path then begin
-    Printf.eprintf "vm-egress-proxy: --proxy-ca-cert %s already exists\n"
+    Printf.eprintf "corral-egress-proxy: --proxy-ca-cert %s already exists\n"
       !proxy_ca_cert_path;
     exit 1
   end;
   if Sys.file_exists !proxy_ca_key_path then begin
-    Printf.eprintf "vm-egress-proxy: --proxy-ca-key %s already exists\n"
+    Printf.eprintf "corral-egress-proxy: --proxy-ca-key %s already exists\n"
       !proxy_ca_key_path;
     exit 1
   end;
@@ -446,7 +446,7 @@ let do_gen_ca () =
     let written = Unix.write_substring fd body 0 n in
     Unix.close fd;
     if written <> n then begin
-      Printf.eprintf "vm-egress-proxy: short write to %s\n" path;
+      Printf.eprintf "corral-egress-proxy: short write to %s\n" path;
       restore_umask ();
       exit 1
     end
@@ -465,13 +465,13 @@ let load_proxy_auth_config_file path =
   let content =
     try Util.read_file path
     with Sys_error msg ->
-      Printf.eprintf "vm-egress-proxy: --proxy-auth-config %s\n" msg;
+      Printf.eprintf "corral-egress-proxy: --proxy-auth-config %s\n" msg;
       exit 1
   in
   match Proxy_lib.parse_proxy_auth_config content with
   | Ok rules -> rules
   | Error msg ->
-      Printf.eprintf "vm-egress-proxy: --proxy-auth-config %s: %s\n" path msg;
+      Printf.eprintf "corral-egress-proxy: --proxy-auth-config %s: %s\n" path msg;
       exit 2
 
 let load_mitm_state () : mitm_run option =
@@ -490,7 +490,7 @@ let load_mitm_state () : mitm_run option =
         match Proxy_lib.parse_proxy_auth_flag spec with
         | Ok r -> r
         | Error msg ->
-            Printf.eprintf "vm-egress-proxy: %s\n" msg;
+            Printf.eprintf "corral-egress-proxy: %s\n" msg;
             exit 2)
       !proxy_auth_specs
   in
@@ -499,14 +499,14 @@ let load_mitm_state () : mitm_run option =
   let has_rules = rules <> [] in
   if has_rules && not has_ca then begin
     Printf.eprintf
-      "vm-egress-proxy: --proxy-auth/--proxy-auth-config requires \
+      "corral-egress-proxy: --proxy-auth/--proxy-auth-config requires \
        --proxy-ca-cert and --proxy-ca-key\n";
     exit 2
   end;
   if has_ca
      && (!proxy_ca_cert_path = "" || !proxy_ca_key_path = "") then begin
     Printf.eprintf
-      "vm-egress-proxy: --proxy-ca-cert and --proxy-ca-key must both be set\n";
+      "corral-egress-proxy: --proxy-ca-cert and --proxy-ca-key must both be set\n";
     exit 2
   end;
   if not has_rules then begin
@@ -521,7 +521,7 @@ let load_mitm_state () : mitm_run option =
       match Proxy_ca.load_ca ~cert_pem ~key_pem with
       | Ok ca -> ca
       | Error msg ->
-          Printf.eprintf "vm-egress-proxy: %s\n" msg;
+          Printf.eprintf "corral-egress-proxy: %s\n" msg;
           exit 1
     in
     let secrets =
@@ -531,13 +531,13 @@ let load_mitm_state () : mitm_run option =
     (match Proxy_mitm.validate_templates rules secrets with
      | Ok () -> ()
      | Error msg ->
-         Printf.eprintf "vm-egress-proxy: --proxy-auth %s\n" msg;
+         Printf.eprintf "corral-egress-proxy: --proxy-auth %s\n" msg;
          exit 1);
     let upstream_authenticator =
       match Ca_certs.authenticator () with
       | Ok a -> a
       | Error (`Msg m) ->
-          Printf.eprintf "vm-egress-proxy: upstream trust store: %s\n" m;
+          Printf.eprintf "corral-egress-proxy: upstream trust store: %s\n" m;
           exit 1
     in
     let state =
@@ -549,7 +549,7 @@ let load_mitm_state () : mitm_run option =
 let main () =
   Arg.parse speclist
     (fun s ->
-      Printf.eprintf "vm-egress-proxy: unknown arg %S\n" s;
+      Printf.eprintf "corral-egress-proxy: unknown arg %S\n" s;
       exit 2)
     help_text;
   if !gen_ca then begin
@@ -562,13 +562,13 @@ let main () =
         Lwt_main.run (run_relay ~from:!relay_from ~to_path)
     | _ ->
         Printf.eprintf
-          "vm-egress-proxy: relay mode needs --relay-from HOST:PORT and --relay-to unix:PATH\n";
+          "corral-egress-proxy: relay mode needs --relay-from HOST:PORT and --relay-to unix:PATH\n";
         exit 2
   end;
   let allowlist =
     try Proxy_lib.parse_egress_hosts (Util.read_file !egress_hosts_path)
     with Sys_error msg ->
-      Printf.eprintf "vm-egress-proxy: %s\n" msg;
+      Printf.eprintf "corral-egress-proxy: %s\n" msg;
       exit 1
   in
   if allowlist = [] then
@@ -581,8 +581,8 @@ let main () =
 let () =
   try main () with
   | Failure msg ->
-      Printf.eprintf "vm-egress-proxy: %s\n" msg;
+      Printf.eprintf "corral-egress-proxy: %s\n" msg;
       exit 1
   | Sys_error msg ->
-      Printf.eprintf "vm-egress-proxy: %s\n" msg;
+      Printf.eprintf "corral-egress-proxy: %s\n" msg;
       exit 1

@@ -1,14 +1,14 @@
 # Writing a policy
 
 A policy is a Nickel record checked against the contract
-(`/run/current-system/sw/share/vm-launcher/contract.ncl`, source
+(`/run/current-system/sw/share/corral/contract.ncl`, source
 [`policy/contract.ncl`](../policy/contract.ncl)). Unknown fields and wrong
 types are rejected **before** anything is built. Every field is optional and
 has a default. The full schema with per-field comments is in the
 [contract reference](contract.md).
 
 ```bash
-vm-launcher --show      # validate + print the resolved policy and allowlist
+corral --show      # validate + print the resolved policy and allowlist
 ```
 
 ## Where the launcher looks
@@ -23,14 +23,14 @@ file that exists:
 4. `environment/vm/microvm.ncl`
 5. any `*.ncl` in those directories, alphabetically
 
-If nothing is found, a bare `vm-launcher` on a terminal asks before booting the
+If nothing is found, a bare `corral` on a terminal asks before booting the
 built-in default (the whole directory shared read-write, egress limited to
 `api.anthropic.com`). `--policy PATH` always wins.
 
 ## Fields by example
 
 ```nickel
-let c = import "/run/current-system/sw/share/vm-launcher/contract.ncl" in
+let c = import "/run/current-system/sw/share/corral/contract.ncl" in
 {
   # The project dir, bridged into the guest at /work.
   project = "/home/alice/src/myproject",
@@ -64,7 +64,7 @@ let c = import "/run/current-system/sw/share/vm-launcher/contract.ncl" in
   guest = { hostname = "", username = "" },   # "" → derived from project / $USER
 
   git = {
-    name = "", email = "",               # "" → host identity, marked "(vm-launcher)"
+    name = "", email = "",               # "" → host identity, marked "(corral)"
     allowedGithubOrgs = ["my-org"],      # other GitHub URLs → blocked.invalid
   },
 
@@ -103,7 +103,7 @@ Declaring an agent puts its package in the guest, so it doesn't also go in
 `tools`. Agent names must be unique (two of the same preset need an explicit
 `name`).
 
-With two agents, use one `vm-launcher attach` per agent. Each is its own
+With two agents, use one `corral attach` per agent. Each is its own
 shell. `session.multiplex = 'tmux` instead gives the console a tmux session
 with a window per agent, which also survives a dropped connection. Booting a
 VM never starts an agent by itself.
@@ -137,7 +137,7 @@ and import it into each project:
 
 ```nickel
 # <project>/envs/vm/microvm.ncl
-let c = import "/run/current-system/sw/share/vm-launcher/contract.ncl" in
+let c = import "/run/current-system/sw/share/corral/contract.ncl" in
 let bot = import "~/.config/microvm/identities/agent-bot.ncl" in
 {
   project = "/home/alice/src/myproject",

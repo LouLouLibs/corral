@@ -1,17 +1,17 @@
 ---
-title: vm-launcher
+title: corral
 sidebar: false
 prev: false
 next: false
 ---
 
-# vm-launcher
+# corral
 
 Coding agents in a disposable NixOS microVM, or a container on a Slurm cluster {.subtitle}
 
 **Platform:** NixOS host with KVM, or Slurm + Apptainer · **Agents:** Claude Code, codex · **Status:** private, in daily use {.meta}
 
-`vm-launcher` boots coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code)
+`corral` boots coding agents ([Claude Code](https://docs.claude.com/en/docs/claude-code)
 and [codex](https://github.com/openai/codex), together if you want both)
 inside an ephemeral [cloud-hypervisor](https://www.cloudhypervisor.org/)
 microVM. The VM wall **is** the security boundary, so the agent runs
@@ -33,8 +33,8 @@ wires up the shares and the egress fence, and drops you at a shell inside.
 | Where | a NixOS host with KVM | a Slurm cluster | any Linux machine with Docker or Podman |
 | Boundary | a guest kernel (cloud-hypervisor) | user namespaces | namespaces, seccomp, no capabilities |
 | Tools | built per policy, at launch | fixed in an image built by Nix | the same image |
-| Session | lives until `vm-launcher down` | a Slurm job: until its time limit | until `vm-launcher docker … down` |
-| Start | `vm-launcher` | `vm-launcher apptainer --policy … --submit` | `vm-launcher docker --policy … up` |
+| Session | lives until `corral down` | a Slurm job: until its time limit | until `corral docker … down` |
+| Start | `corral` | `corral apptainer --policy … --submit` | `corral docker --policy … up` |
 
 The same `envs/vm/microvm.ncl` drives all three. A cluster or a
 workstation adds a small host file with its own settings (image, account,
@@ -48,12 +48,12 @@ or [Apptainer on Slurm](container/index.md) for a cluster.
 
 ```bash
 # from a project root, on the host
-vm-launcher --show          # resolve the policy + egress allowlist, no boot
-vm-launcher                 # boot the VM and attach this terminal
+corral --show          # resolve the policy + egress allowlist, no boot
+corral                 # boot the VM and attach this terminal
 #   … work inside; Ctrl-D leaves the VM running …
-vm-launcher attach          # another shell in it, from any terminal
-vm-launcher ls              # what's running, for how long, with which agents
-vm-launcher down            # power it off
+corral attach          # another shell in it, from any terminal
+corral ls              # what's running, for how long, with which agents
+corral down            # power it off
 ```
 
 Inside the guest, `claude-run` / `codex-run` start an agent prompts-off;

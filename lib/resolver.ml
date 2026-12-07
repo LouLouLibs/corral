@@ -179,7 +179,7 @@ let marker_email host_email =
         String.sub host_email (i + 1) (String.length host_email - i - 1)
       in
       localpart ^ "+vmlaunch@" ^ domain
-  | _ -> "vm-launcher@localhost"
+  | _ -> "corral@localhost"
 
 (* [policy_git] annotated: [Policy.agent] also carries a [name] field,
    so field-based inference would otherwise resolve [policy_git.name]
@@ -193,8 +193,8 @@ let resolve_git_identity ~(policy_git : Policy.git_identity) ~host_name
     | None ->
         Some
           (match host_name with
-           | Some n -> n ^ " (vm-launcher)"
-           | None -> "vm-launcher")
+           | Some n -> n ^ " (corral)"
+           | None -> "corral")
   in
   let email =
     match policy_git.email with
@@ -203,7 +203,7 @@ let resolve_git_identity ~(policy_git : Policy.git_identity) ~host_name
         Some
           (match host_email with
            | Some e -> marker_email e
-           | None -> "vm-launcher@localhost")
+           | None -> "corral@localhost")
   in
   { policy_git with name; email }
 
@@ -244,7 +244,7 @@ let sanitize_for ~extra_allowed ?max_len s =
         if n' > 0 && s.[n' - 1] = '-' then String.sub s 0 (n' - 1) else s
     | _ -> trimmed
   in
-  if truncated = "" then "vmlauncher" else truncated
+  if truncated = "" then "corral" else truncated
 
 let sanitize_hostname s = sanitize_for ~extra_allowed:"" s
 
@@ -257,7 +257,7 @@ let sanitize_username s =
      always either a letter, a digit, or '_' — all of which are
      POSIX-legal as a first character except digits. We do not
      explicitly fix the leading-digit case; in practice no host $USER
-     starts with a digit and the fallback "vmlauncher" covers anything
+     starts with a digit and the fallback "corral" covers anything
      pathological. *)
   sanitize_for ~extra_allowed:"_" ~max_len:32 s
 
@@ -276,7 +276,7 @@ let resolve_guest ~policy_guest ~project ~host_user =
         let raw =
           match host_user with
           | Some u when u <> "" -> u ^ "-vm"
-          | _ -> "vmlauncher"
+          | _ -> "corral"
         in
         Some (sanitize_username raw)
   in
@@ -340,7 +340,7 @@ let expand_read_only ~project entries =
       match walk "" (segments entry) with
       | [] ->
           Printf.eprintf
-            "vm-launcher: work.readOnly pattern %S matches no directory \
+            "corral: work.readOnly pattern %S matches no directory \
              under %s; nothing is made read-only for it\n%!"
             entry root;
           []

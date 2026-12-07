@@ -1,8 +1,8 @@
-# vm-launcher
+# corral
 
 OCaml launcher for policy-fenced NixOS microVMs that run coding agents.
 It shells out to `nix build` + `microvm-run`, spawns virtiofsds for the
-shares, and runs an egress MITM proxy (`vm-egress-proxy`) inside the guest.
+shares, and runs an egress MITM proxy (`corral-egress-proxy`) inside the guest.
 
 The launcher is agnostic to what runs inside the VM: agents are wired
 from neutral profiles (a `preset` — `'claude` or `'codex` — expands to the
@@ -11,16 +11,16 @@ needs). A session can declare several agents (`agent` plus `extraAgents`);
 each gets its own `<name>-run` wrapper, read-only config bind,
 instructions file and state namespace.
 
-A VM can run **detached**: `vm-launcher --detach` boots it headless and
-returns, `vm-launcher attach` opens independent ssh shells on the guest's
-host-only slot address, and `vm-launcher down` stops it. Keys are per
+A VM can run **detached**: `corral --detach` boots it headless and
+returns, `corral attach` opens independent ssh shells on the guest's
+host-only slot address, and `corral down` stops it. Keys are per
 session and the guest's host key is injected, so host-key verification is
 strict with no TOFU prompt. Consequences worth remembering: the
 virtiofsds are disowned so they outlive the launcher, and the guest's
 tmpfs root is mode 0755 because sshd's StrictModes refuses to
 authenticate through a world-writable `/`.
 
-`vm-launcher ls` reports readiness, not just liveness: `building` (still
+`corral ls` reports readiness, not just liveness: `building` (still
 in `nix build`), `booting` (VM up, sshd not answering), then `running` /
 `detached` once `attach` will work.
 
@@ -57,12 +57,12 @@ host with KVM and the host networking provisioned:
 
 ```
 nix develop -c dune build
-VM_LAUNCHER_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
+CORRAL_E2E=1 nix develop -c dune exec test/test_e2e_vm.exe
 ```
 
 The suite boots this checkout's base guest by default. To boot a
-site-extended guest instead, set `VM_LAUNCHER_FLAKE=/path/to/site-flake`.
-`VM_LAUNCHER_E2E_ONLY=<case,case>` filters cases.
+site-extended guest instead, set `CORRAL_FLAKE=/path/to/site-flake`.
+`CORRAL_E2E_ONLY=<case,case>` filters cases.
 
 Rules for `test/test_e2e_vm.ml`:
 - All cases boot with `--fast` (multi-threaded `mkfs.erofs`) so running
@@ -73,12 +73,12 @@ Rules for `test/test_e2e_vm.ml`:
 ## Layout
 
 - `nix/guest/_guest.nix` — the guest NixOS config (reads `policy.json`
-  via `VM_LAUNCHER_POLICY_JSON`); `nix/guest/_proxy.nix` — the systemd
-  unit for `vm-egress-proxy`.
-- `flake.nix` — exposes `nixosConfigurations.vmLauncher` (the base guest)
+  via `CORRAL_POLICY_JSON`); `nix/guest/_proxy.nix` — the systemd
+  unit for `corral-egress-proxy`.
+- `flake.nix` — exposes `nixosConfigurations.corral` (the base guest)
   and `mkGuest { extraModules ? [] }`, the extension point a site uses to
   layer its own modules onto the base.
 - `nix/host.nix` — the host module (`nixosModules.host`): wrapped
-  launcher + contract, tap pool + NAT, `/run/vm-launcher`. The slot layout
+  launcher + contract, tap pool + NAT, `/run/corral`. The slot layout
   (vm-tap<i>, 10.42.<i>.0/24) is shared with the launcher and the guest;
   change all three together. `checks.host-module-eval` evaluates it.

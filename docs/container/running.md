@@ -3,11 +3,11 @@
 ## Start, reconnect, stop
 
 ```bash
-vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit            # sbatch, wait, open a shell
-vm-launcher apptainer --policy envs/vm/apptainer.ncl --submit --detach   # sbatch and return
-vm-launcher apptainer --policy envs/vm/apptainer.ncl shell               # a shell in the running cage
-vm-launcher apptainer --policy envs/vm/apptainer.ncl --attach-to 123456  # inside an allocation you hold
-vm-launcher apptainer --policy envs/vm/apptainer.ncl --print             # the job script; stages nothing
+corral apptainer --policy envs/vm/apptainer.ncl --submit            # sbatch, wait, open a shell
+corral apptainer --policy envs/vm/apptainer.ncl --submit --detach   # sbatch and return
+corral apptainer --policy envs/vm/apptainer.ncl shell               # a shell in the running cage
+corral apptainer --policy envs/vm/apptainer.ncl --attach-to 123456  # inside an allocation you hold
+corral apptainer --policy envs/vm/apptainer.ncl --print             # the job script; stages nothing
 scancel <jobid>                                                          # stop it
 ```
 
@@ -32,7 +32,7 @@ scancel <jobid>                                                          # stop 
 
 Run one session per policy at a time: a second `--submit` shares the first
 one's state dir and instance name. Wait until `squeue` no longer lists the
-job (its name is `vml-<hostname>`) before starting the next.
+job (`slurm.jobName`, else `corral-<hostname>`) before starting the next.
 
 ## Host settings: the `apptainer` section
 
@@ -53,6 +53,7 @@ shared policy as it is and merge the section in from a host file next to it:
       time = "08:00:00",
       exclude = [],               # nodes to avoid, e.g. ["node07"]
       excludeLaunchNode = true,   # the default; see below
+      jobName = "corral-myproject",  # as squeue shows it; "" = corral-<hostname>
     },
     binds = [
       { source = "/scratch/julia-depots" },
@@ -65,10 +66,12 @@ shared policy as it is and merge the section in from a host file next to it:
 }
 ```
 
-- **`image`**: else `--image`, else `$VM_LAUNCHER_IMAGE`. `--image` wins.
+- **`image`**: else `--image`, else `$CORRAL_IMAGE`. `--image` wins.
 - **`slurm`**: `account`, `partition`, `time`, `gpu` (`--gres`, also
   `--nv`). Empty means the cluster's default; each flag of the same name
-  wins. `exclude` and `excludeLaunchNode` are below.
+  wins. `jobName` (and `--job-name`) names the job in `squeue` and
+  `sacct`; the default is `corral-<guest.hostname>`. `exclude` and
+  `excludeLaunchNode` are below.
 - **`binds`**: absolute paths, `target` defaults to `source`. They come after
   the policy's own binds and before `--bind`. An `optional` bind whose
   source is missing is skipped with a note instead of failing the start.
@@ -89,7 +92,7 @@ Slurm picks the node. Two settings steer it away from nodes you don't want:
   adds the node it runs on to `--exclude`, if Slurm knows it as a node:
 
   ```
-  vm-launcher: excluding the launch node node07 (--no-exclude-launch-node to allow it)
+  corral: excluding the launch node node07 (--no-exclude-launch-node to allow it)
   ```
 
   From a login node nothing is added, since a login node is not a Slurm

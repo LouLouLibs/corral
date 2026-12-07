@@ -41,7 +41,7 @@ let binds ?is_file (p : Policy.t) o =
   let s = session_dir o in
   let ao : Apptainer.opts =
     { image = o.image; state_dir = o.state_dir; instance = o.name; project = o.project;
-      time = None; partition = None; account = None; gpu = None; exclude = [];
+      time = None; partition = None; account = None; gpu = None; exclude = []; job_name = None;
       extra_binds = [] }
   in
   let users =
@@ -95,7 +95,7 @@ let proxy_argv (p : Policy.t) o =
   @ [ "run"; "-d"; "--name"; proxy_name o; "--network"; "host" ]
   @ hardening @ user_flags o
   @ [ "-v"; s ^ "/etc:" ^ Apptainer.etc ^ ":ro"; "-v"; s ^ "/proxy:" ^ proxy_dir ^ ":ro";
-      "-v"; s ^ "/run:" ^ Apptainer.run_dir; o.image; "vm-egress-proxy" ]
+      "-v"; s ^ "/run:" ^ Apptainer.run_dir; o.image; "corral-egress-proxy" ]
   @ List.map moved (Apptainer.proxy_args p)
 
 let cage_argv ?is_file (p : Policy.t) o =
@@ -167,7 +167,7 @@ let script ?is_file (p : Policy.t) o =
     line (String.concat " \\\n    " (List.map (fun g -> String.concat " " (List.map shq g)) groups))
   in
   line "#!/bin/bash";
-  line (Printf.sprintf "# What `vm-launcher docker ... up` runs for %s, once it has" o.project);
+  line (Printf.sprintf "# What `corral docker ... up` runs for %s, once it has" o.project);
   line (Printf.sprintf "# staged %s/etc.  `down` is: %s" (session_dir o)
           (String.concat " " (List.map Filename.quote (down_argv o))));
   line "set -euo pipefail";

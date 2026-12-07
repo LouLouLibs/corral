@@ -12,16 +12,16 @@
 # the cluster only runs `apptainer pull docker://...`.
 #
 # `policy` builds it from the policy itself (#22): the JSON that
-# `vm-launcher apptainer --policy FILE --print-policy` prints, as a path or
+# `corral apptainer --policy FILE --print-policy` prints, as a path or
 # an attrset. Its `tools`, each agent's `package` and `r.packages` make the
 # tool set, so the image cannot drift from a hand-made copy of the list.
 # `tools` and `rPackages` add to it (or are the whole list without a
 # policy); `extraTools` names what the site needs beyond the policy.
 #
-# The image carries /etc/vm-launcher-image.json, the names it was built
+# The image carries /etc/corral-image.json, the names it was built
 # from; the launcher compares it with the policy before each start.
-{ lib, mkGuest, vmLauncherPkg }:
-{ name ? "vm-launcher-tools"
+{ lib, mkGuest, corralPkg }:
+{ name ? "corral-tools"
 , tag ? "latest"
 , policy ? null
 , tools ? [ ]
@@ -45,7 +45,7 @@ let
     ++ tools ++ extraTools);
   allRPackages = lib.unique ((pol.r.packages or [ ]) ++ rPackages);
 
-  manifest = pkgs.writeText "vm-launcher-image.json" (builtins.toJSON {
+  manifest = pkgs.writeText "corral-image.json" (builtins.toJSON {
     inherit name;
     tools = allTools;
     rPackages = allRPackages;
@@ -63,12 +63,12 @@ let
   # -dev and -doc outputs) into the image although the executable is
   # linked statically against them; a copy keeps only what it references
   # at run time (libc, gmp, libev, ...).
-  egressProxy = pkgs.runCommand "vm-egress-proxy" { } ''
-    install -Dm755 ${vmLauncherPkg}/bin/vm-egress-proxy $out/bin/vm-egress-proxy
+  egressProxy = pkgs.runCommand "corral-egress-proxy" { } ''
+    install -Dm755 ${corralPkg}/bin/corral-egress-proxy $out/bin/corral-egress-proxy
   '';
 
   # Always present, whatever the policy lists: a shell, coreutils, the CA
-  # bundle, and vm-egress-proxy (the apptainer backend runs it on the host
+  # bundle, and corral-egress-proxy (the apptainer backend runs it on the host
   # side of the cage from this same image, so its version matches).
   #
   # Plus what any NixOS system (so the microVM guest) has whatever the policy
@@ -140,7 +140,7 @@ pkgs.dockerTools.buildLayeredImage {
   extraCommands = ''
     mkdir -p work tmp etc
     chmod 1777 tmp
-    cp ${manifest} etc/vm-launcher-image.json
+    cp ${manifest} etc/corral-image.json
     for f in etc/passwd etc/group; do
       if [ -L "$f" ]; then
         cp --remove-destination "$(readlink -f "$f")" "$f"

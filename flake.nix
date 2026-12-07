@@ -1,11 +1,11 @@
 {
-  description = "vm-launcher: OCaml microVM launcher + egress MITM proxy";
+  description = "corral: OCaml microVM launcher + egress MITM proxy";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   # microvm.nix: declarative NixOS microVMs (cloud-hypervisor backend).
   # The guest config lives in this repo so the guest closure builds here
-  # and $VM_LAUNCHER_FLAKE can default to `self` — no host-config checkout
+  # and $CORRAL_FLAKE can default to `self` — no host-config checkout
   # needed.
   inputs.microvm.url = "github:astro/microvm.nix";
   inputs.microvm.inputs.nixpkgs.follows = "nixpkgs";
@@ -20,7 +20,7 @@
       # The two executables this flake builds. Names here match what
       # gets installed into $out/bin/ (NOT the dune target names —
       # bin/main.ml's exe is "main.exe" but we install it as
-      # "vm-launcher").
+      # "corral").
       # Nix package names — sublibs (mirage-crypto-rng.unix, ptime.clock.os)
       # resolve through findlib at link time and don't have separate
       # nixpkgs attrs, so we only list the parent packages here.
@@ -29,23 +29,23 @@
         ptime http lwt cohttp cohttp-lwt cohttp-lwt-unix
         tls tls-lwt ca-certs domain-name
       ];
-      vmLauncher = ocamlPackages.buildDunePackage {
-        pname = "vm-launcher";
+      corral = ocamlPackages.buildDunePackage {
+        pname = "corral";
         # One source of truth: lib/dune reads the same file for --version.
         version = pkgs.lib.fileContents ./VERSION;
         src = ./.;
-        # `vm-launcher --version-long`. The sandbox has no .git for the
+        # `corral --version-long`. The sandbox has no .git for the
         # dune rule to ask, so hand it the rev the flake was locked at.
-        VM_LAUNCHER_REV = self.shortRev or self.dirtyShortRev or "unknown";
+        CORRAL_REV = self.shortRev or self.dirtyShortRev or "unknown";
         duneVersion = "3";
         # buildDunePackage defaults to out/dev/man/doc outputs (nixpkgs
         # 2026-12); the installPhase below writes only the executables
         # into $out, and Nix fails on outputs that were never created.
         outputs = [ "out" ];
 
-        # makeWrapper: the installed launcher defaults VM_LAUNCHER_FLAKE to
+        # makeWrapper: the installed launcher defaults CORRAL_FLAKE to
         # this flake's own store path, which carries the vendored guest
-        # config (nixosConfigurations.vmLauncher). So a fresh install
+        # config (nixosConfigurations.corral). So a fresh install
         # boots with no env setup; `--set-default` keeps the dev override.
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
@@ -53,25 +53,25 @@
         # public_name so we copy them by hand into $out/bin/.
         buildPhase = ''
           runHook preBuild
-          dune build bin/main.exe bin/vm_egress_proxy.exe
+          dune build bin/main.exe bin/corral_egress_proxy.exe
           runHook postBuild
         '';
 
         installPhase = ''
           runHook preInstall
           mkdir -p $out/bin
-          cp _build/default/bin/main.exe              $out/bin/vm-launcher
-          cp _build/default/bin/vm_egress_proxy.exe   $out/bin/vm-egress-proxy
+          cp _build/default/bin/main.exe              $out/bin/corral
+          cp _build/default/bin/corral_egress_proxy.exe   $out/bin/corral-egress-proxy
 
           # zsh completion. site-functions is where NixOS's
           # programs.zsh.enableCompletion picks it up from any package on
           # environment.systemPackages, so installing it here is all the
           # host has to do.
-          install -Dm444 completions/_vm-launcher \
-            $out/share/zsh/site-functions/_vm-launcher
-          chmod +x $out/bin/vm-launcher $out/bin/vm-egress-proxy
-          wrapProgram $out/bin/vm-launcher \
-            --set-default VM_LAUNCHER_FLAKE ${self}
+          install -Dm444 completions/_corral \
+            $out/share/zsh/site-functions/_corral
+          chmod +x $out/bin/corral $out/bin/corral-egress-proxy
+          wrapProgram $out/bin/corral \
+            --set-default CORRAL_FLAKE ${self}
           runHook postInstall
         '';
 
@@ -93,10 +93,10 @@
 
         meta = with pkgs.lib; {
           description =
-            "vm-launcher: OCaml microVM launcher + egress MITM proxy";
+            "corral: OCaml microVM launcher + egress MITM proxy";
           license = licenses.mit;
           platforms = [ "x86_64-linux" ];
-          mainProgram = "vm-launcher";
+          mainProgram = "corral";
         };
       };
       # The guest closure. `mkGuest` is
@@ -115,7 +115,7 @@
             inherit microvm;
             # Break the old cross-flake cycle: the guest closure references
             # the SAME package this flake builds, not a separate input.
-            vmLauncherPkg = self.packages.${system}.default;
+            corralPkg = self.packages.${system}.default;
           };
           modules = [ ./nix/guest/_guest.nix ] ++ extraModules;
         };
@@ -123,37 +123,37 @@
       # OCI image of a guest's tool set, for the Apptainer backend (#18).
       # Same tool resolution as mkGuest (site overlays via extraModules);
       # see nix/image.nix.
-      #   inputs.vm-launcher.mkImage { policy = ./policy.json; extraModules = [ ... ]; }
-      #   inputs.vm-launcher.mkImage { tools = [ "git" "jq" ]; }
+      #   inputs.corral.mkImage { policy = ./policy.json; extraModules = [ ... ]; }
+      #   inputs.corral.mkImage { tools = [ "git" "jq" ]; }
       mkImage = import ./nix/image.nix {
         inherit (pkgs) lib;
         inherit mkGuest;
-        vmLauncherPkg = self.packages.${system}.default;
+        corralPkg = self.packages.${system}.default;
       };
     in {
       packages.${system} = {
-        default   = vmLauncher;
-        vm-launcher = vmLauncher;
+        default   = corral;
+        corral = corral;
         # Egress posture indicator for the statusline. Shipped on the guest
         # PATH by the guest module; exported here so a host can drop it on
         # PATH too (it prints nothing off-VM), keeping one source of truth.
-        vm-egress-status = import ./nix/guest/vm-egress-status.nix { inherit pkgs; };
+        corral-egress-status = import ./nix/guest/corral-egress-status.nix { inherit pkgs; };
         # Small image built by CI so the mkImage path is exercised on every PR.
         # Built from a policy, as `--print-policy` prints it (#22); the
         # agent's package is jq here only to keep the image small.
         ociImage-example = mkImage {
-          name = "vm-launcher-example";
+          name = "corral-example";
           policy = { tools = [ "git" ]; agent.package = "jq"; r.packages = [ ]; };
         };
       };
 
       # Raw guest module — a site imports this and supplies its own
-      # microvm / vmLauncherPkg / extra modules when it wants finer control.
+      # microvm / corralPkg / extra modules when it wants finer control.
       nixosModules.guest = ./nix/guest/_guest.nix;
 
       # Host side: wrapped launcher + contract, tap pool + NAT, state dir.
-      #   imports = [ inputs.vm-launcher.nixosModules.host ];
-      #   services.vm-launcher = { enable = true; user = "alice"; };
+      #   imports = [ inputs.corral.nixosModules.host ];
+      #   services.corral = { enable = true; user = "alice"; };
       nixosModules.host = import ./nix/host.nix { inherit self; };
       nixosModules.default = self.nixosModules.host;
 
@@ -167,7 +167,7 @@
             modules = [
               self.nixosModules.host
               {
-                services.vm-launcher = { enable = true; user = "alice"; slots = 2; };
+                services.corral = { enable = true; user = "alice"; slots = 2; };
                 users.users.alice = { isNormalUser = true; };
                 networking.useNetworkd = true;
                 boot.loader.grub.enable = false;
@@ -180,12 +180,12 @@
         pkgs.writeText "host-module-eval"
           (builtins.unsafeDiscardStringContext host.config.system.build.toplevel.drvPath);
 
-      # Default base guest. `$VM_LAUNCHER_FLAKE` unset → the launcher builds
-      # `self#nixosConfigurations.vmLauncher.config.microvm.declaredRunner`.
-      nixosConfigurations.vmLauncher = self.mkGuest { };
+      # Default base guest. `$CORRAL_FLAKE` unset → the launcher builds
+      # `self#nixosConfigurations.corral.config.microvm.declaredRunner`.
+      nixosConfigurations.corral = self.mkGuest { };
 
       # Exposed so a site can build an extended guest:
-      #   inputs.vm-launcher.mkGuest { extraModules = [ ./my-site-guest.nix ]; }
+      #   inputs.corral.mkGuest { extraModules = [ ./my-site-guest.nix ]; }
       inherit mkGuest mkImage;
 
       devShells.${system}.default = pkgs.mkShell {
@@ -226,7 +226,7 @@
           pkgs.virtiofsd
           pkgs.iproute2
           # ssh-keygen mints the per-session attach keypair; ssh is what
-          # `vm-launcher attach` execs. The host's launcher wrapper
+          # `corral attach` execs. The host's launcher wrapper
           # must carry openssh for the same reason.
           pkgs.openssh
         ];

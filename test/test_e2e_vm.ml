@@ -1,10 +1,10 @@
-(* End-to-end VM boot test. Gated on VM_LAUNCHER_E2E=1 — otherwise
+(* End-to-end VM boot test. Gated on CORRAL_E2E=1 — otherwise
    the binary prints a skip line and exits 0.
 
    What it actually exercises (everything `dune test` does NOT cover
    on its own): launcher argv → Resolver → Stage → Boot.run → real
    `nix build` → real `virtiofsd` spawn → real `microvm-run` → guest
-   boot → agent-home-init → vm-launcher-startup-hooks → writes into
+   boot → agent-home-init → corral-startup-hooks → writes into
    `/work/` → host observes the writes → SIGTERM → graceful guest
    shutdown → launcher cleanup.
 
@@ -16,9 +16,9 @@
 
    Requirements:
    - KVM on the host
-   - VM_LAUNCHER_FLAKE pointing at a checkout that exposes
-     `nixosConfigurations.vmLauncher` (default: this checkout; set
-     VM_LAUNCHER_FLAKE=/path/to/site-flake for a site-extended guest)
+   - CORRAL_FLAKE pointing at a checkout that exposes
+     `nixosConfigurations.corral` (default: this checkout; set
+     CORRAL_FLAKE=/path/to/site-flake for a site-extended guest)
    - nickel + virtiofsd + cloud-hypervisor + nix on PATH (the dev
      shell provides them)
    - Wall clock: 20–60s once the guest closure is cached; several
@@ -47,7 +47,7 @@ let rm_rf path =
     (Sys.command (Printf.sprintf "rm -rf -- %s" (Filename.quote path)))
 
 let with_temp_base f =
-  let base = Filename.temp_file "vm-launcher-e2e-" "" in
+  let base = Filename.temp_file "corral-e2e-" "" in
   Sys.remove base;
   Unix.mkdir base 0o755;
   Fun.protect ~finally:(fun () -> rm_rf base) (fun () -> f base)
@@ -65,12 +65,12 @@ let bin_path =
   else "../bin/main.exe"
 
 let resolved_flake () =
-  match Sys.getenv_opt "VM_LAUNCHER_FLAKE" with
+  match Sys.getenv_opt "CORRAL_FLAKE" with
   | Some s when s <> "" -> s
   | _ ->
-    (* Default to THIS vm-launcher checkout — the repo vendors its own guest
-       (nixosConfigurations.vmLauncher via mkGuest), so iterating on the
-       launcher needs no site flake. Override VM_LAUNCHER_FLAKE to boot a
+    (* Default to THIS corral checkout — the repo vendors its own guest
+       (nixosConfigurations.corral via mkGuest), so iterating on the
+       launcher needs no site flake. Override CORRAL_FLAKE to boot a
        site-extended guest (one that layers extra modules, e.g.
        julia/snakemake/…). *)
     let ic = Unix.open_process_in "git rev-parse --show-toplevel 2>/dev/null" in
@@ -82,7 +82,7 @@ let resolved_flake () =
    e2e tests the launcher + contract + guest that live in THIS repo
    together (same spirit as [resolved_flake] defaulting to the
    checkout). Resolving via the git toplevel of the cwd —
-   not [resolved_flake] — keeps it correct even when VM_LAUNCHER_FLAKE
+   not [resolved_flake] — keeps it correct even when CORRAL_FLAKE
    is overridden to a site-extended guest, which selects the
    guest but does not vendor [policy/contract.ncl]. Falls back to the
    system-installed contract if the in-repo one isn't found (e.g.
@@ -93,7 +93,7 @@ let contract_path () =
   ignore (Unix.close_process_in ic);
   let in_repo = root ^ "/policy/contract.ncl" in
   if root <> "" && Sys.file_exists in_repo then in_repo
-  else "/run/current-system/sw/share/vm-launcher/contract.ncl"
+  else "/run/current-system/sw/share/corral/contract.ncl"
 
 (* Write a self-contained Nickel policy that imports this checkout's
    contract. Sets the minimum fields needed for a
@@ -181,7 +181,7 @@ let wait_for_file_or_death path ~pid ~timeout =
             (Printf.sprintf
                "timeout waiting for %s (after %.0fs) — launcher \
                 still running; check the session dir under \
-                $VM_LAUNCHER_STATE_BASE"
+                $CORRAL_STATE_BASE"
                path timeout)
         else (Unix.sleepf 0.5; loop ())
       | _, Unix.WEXITED n ->
@@ -299,16 +299,16 @@ let try_dump_log path =
 
    state_base intentionally NOT overridden to a tempdir: the guest
    config hardcodes the vmcfg share's source as
-   /run/vm-launcher/current-session/etc, so a tempdir override would
+   /run/corral/current-session/etc, so a tempdir override would
    mean the guest mounts a stale session's etc/ dir (whichever
-   /run/vm-launcher/current-session symlink happened to point at).
+   /run/corral/current-session symlink happened to point at).
    Tests must use the same state_base production uses. On the host the
    dir is owned by the launching user via the host's NixOS tmpfile
    rule, so no root needed. *)
 
 (* The suite boots with the launcher's --fast flag by default
    (multi-threaded mkfs.erofs — ~2-4x faster guest builds), so running
-   e2e on every vm-launcher / nixos-guest change stays affordable. ONE
+   e2e on every corral / nixos-guest change stays affordable. ONE
    case ([test_non_fast_egress]) overrides ~fast:false to also exercise
    the default (non-fast) erofs path — fast and non-fast images are
    built differently and both must boot. See CLAUDE.md "Testing". *)
@@ -334,7 +334,7 @@ let boot_and_run
   let pid =
     spawn_launcher
       ~env_overrides:([
-        "VM_LAUNCHER_FLAKE", resolved_flake ();
+        "CORRAL_FLAKE", resolved_flake ();
         "HOME", home;
         (* Pin the derived state dir under the fake $HOME too, so a
            case can pre-seed or inspect it regardless of the caller's
@@ -342,15 +342,15 @@ let boot_and_run
         "XDG_STATE_HOME", home ^ "/.local/state";
       ] @ env_overrides)
       (* No --keep-state: let the launcher rm-rf its state dir on
-         exit so /run/vm-launcher/ doesn't accumulate green-run
+         exit so /run/corral/ doesn't accumulate green-run
          debris. We still get a readable failure trail because
          [try_dump_log] runs in the inner Fun.protect's finally
          BEFORE the launcher exits and clears the project dir;
          startup.log content is captured to our stderr. Set
-         VM_LAUNCHER_E2E_KEEP_STATE=1 to opt in to --keep-state for
+         CORRAL_E2E_KEEP_STATE=1 to opt in to --keep-state for
          a hand-debug session. *)
       (let keep =
-         match Sys.getenv_opt "VM_LAUNCHER_E2E_KEEP_STATE" with
+         match Sys.getenv_opt "CORRAL_E2E_KEEP_STATE" with
          | Some "1" -> [ "--keep-state" ]
          | _ -> []
        in
@@ -408,13 +408,13 @@ let test_env_vars_reach_agent_shell () =
 (* policy.console wiring: hvc0 mode (the contract default) should
    register virtio-console on the kernel cmdline AND keep ttyS0 there
    for panic capture, expose /dev/hvc0 to the guest, and point the
-   vm-launcher-session agetty unit at /dev/hvc0. *)
+   corral-session agetty unit at /dev/hvc0. *)
 let test_console_hvc0_wires_through () =
   boot_and_run
     (* No ~console: defaults to 'hvc0 via the contract. *)
     ~startup_commands:[
       "cat /proc/cmdline > /work/marker-cmdline";
-      "systemctl show vm-launcher-session.service -p TTYPath --value \
+      "systemctl show corral-session.service -p TTYPath --value \
        > /work/marker-ttypath";
       "if [ -c /dev/hvc0 ]; then echo present > /work/marker-hvc0; \
        else echo missing > /work/marker-hvc0; fi";
@@ -445,7 +445,7 @@ let test_console_ttys0_fallback () =
     ~console:"ttyS0"
     ~startup_commands:[
       "cat /proc/cmdline > /work/marker-cmdline";
-      "systemctl show vm-launcher-session.service -p TTYPath --value \
+      "systemctl show corral-session.service -p TTYPath --value \
        > /work/marker-ttypath";
       "touch /work/marker-done";
     ]
@@ -467,7 +467,7 @@ let test_console_ttys0_fallback () =
    NOT in the allowlist (www.iana.org here) gets blocked by the proxy
    and curl exits non-zero. This case depends on the host machine
    having outbound internet — flaky upstream = flaky test, so this
-   lives behind the same VM_LAUNCHER_E2E gate as everything else and
+   lives behind the same CORRAL_E2E gate as everything else and
    isn't run by default. *)
 let test_egress_allowlist () =
   boot_and_run
@@ -593,17 +593,17 @@ let test_egress_block () =
 (* The launcher hardcodes its production state base; the guest's
    vmcfg share resolves through it, so tests cannot relocate it
    (see boot_and_run's comment). *)
-let state_base = "/run/vm-launcher"
+let state_base = "/run/corral"
 
 (* Mirror of Session.discover_slots: the host's vm-tap<i> devices. *)
 let discover_pool () =
-  (* Honor the same VM_LAUNCHER_SLOT_POOL override the launcher's
+  (* Honor the same CORRAL_SLOT_POOL override the launcher's
      Session.discover_slots honors (it propagates to the spawned
      launchers via the inherited env). Without it this case needs
      EVERY tap free, so it can't run while a live session holds one —
      restrict the pool to the free slots instead, e.g.
-     VM_LAUNCHER_SLOT_POOL="2 3". *)
-  match Sys.getenv_opt "VM_LAUNCHER_SLOT_POOL" with
+     CORRAL_SLOT_POOL="2 3". *)
+  match Sys.getenv_opt "CORRAL_SLOT_POOL" with
   | Some s when String.trim s <> "" ->
     String.split_on_char ' ' s
     |> List.filter_map int_of_string_opt
@@ -682,7 +682,7 @@ let test_second_launcher_queues () =
   with_temp_base @@ fun base ->
   let pool = discover_pool () in
   if pool = [] then
-    failwith "no vm-tap<i> devices on this host — vm-launcher module inactive?";
+    failwith "no vm-tap<i> devices on this host — corral module inactive?";
   let mk name =
     let d = base ^ "/" ^ name in
     List.iter (fun p -> Unix.mkdir p 0o755) [ d; d ^ "/project"; d ^ "/home" ];
@@ -692,7 +692,7 @@ let test_second_launcher_queues () =
     d, policy
   in
   let env home = [
-    "VM_LAUNCHER_FLAKE", resolved_flake ();
+    "CORRAL_FLAKE", resolved_flake ();
     "HOME", home;
   ] in
   let victims = ref [] in
@@ -810,7 +810,7 @@ let test_second_launcher_queues () =
 
    Gated on a pool of >= 2 slots: on a host that still provisions
    only vm-tap0 the second launch would just queue, so the case
-   prints a skip note instead. Opt-in via VM_LAUNCHER_E2E_CONCURRENT=1
+   prints a skip note instead. Opt-in via CORRAL_E2E_CONCURRENT=1
    because it costs ~2-3 boot cycles of wall clock. *)
 
 let spawn_vm ~base ~name ~startup_commands =
@@ -824,7 +824,7 @@ let spawn_vm ~base ~name ~startup_commands =
   let pid =
     spawn_launcher
       ~env_overrides:[
-        "VM_LAUNCHER_FLAKE", resolved_flake ();
+        "CORRAL_FLAKE", resolved_flake ();
         "HOME", home;
       ]
       (* No flag needed: with the slot pool, running alongside other
@@ -1089,7 +1089,7 @@ let test_bind_auth_nested_configdir () =
       assert_b "claude's config entries are symlinks into the RO bind"
         (contains "/var/lib/claude/settings.json" claude_link);
       assert_b "codex's config dir resolves into the state namespace"
-        (contains "/var/lib/vm-launcher-state/codex" codex_target);
+        (contains "/var/lib/corral-state/codex" codex_target);
       Printf.printf "    (~/.config = %s; codex home -> %s)\n%!" parent codex_target)
     ()
 
@@ -1156,9 +1156,9 @@ let test_sync_files () =
       (* What claude does on login/refresh: write a temp, rename over. *)
       "printf rotated > ~/.claude/" ^ probe ^ ".tmp && mv -f ~/.claude/"
         ^ probe ^ ".tmp ~/.claude/" ^ probe;
-      "for i in $(seq 1 50); do grep -q rotated /var/lib/vm-launcher-state/claude/"
+      "for i in $(seq 1 50); do grep -q rotated /var/lib/corral-state/claude/"
         ^ probe ^ " 2>/dev/null && break; sleep 0.2; done";
-      "cat /var/lib/vm-launcher-state/claude/" ^ probe
+      "cat /var/lib/corral-state/claude/" ^ probe
         ^ " > /work/m-sync-state 2>&1 || true";
       "touch /work/marker-done";
     ]
@@ -1206,7 +1206,7 @@ let test_detached_ssh_attach () =
   let pid =
     spawn_launcher
       ~env_overrides:
-        [ ("VM_LAUNCHER_FLAKE", resolved_flake ()); ("HOME", home) ]
+        [ ("CORRAL_FLAKE", resolved_flake ()); ("HOME", home) ]
       [ "--policy"; policy; "--fast"; "--detach" ]
   in
   (* --detach returns as soon as the VM is spawned, unlike every other
@@ -1260,7 +1260,7 @@ let test_detached_ssh_attach () =
         (* A failed assertion or an already-dead runner must not leave
            this test's session behind. Never remove shares or release
            the slot until the runner has actually stopped. *)
-        let alive () = Vm_launcher_lib.Ls.pid_is_runner runner_pid in
+        let alive () = Corral_lib.Ls.pid_is_runner runner_pid in
         let wait seconds =
           let deadline = Unix.gettimeofday () +. seconds in
           let rec loop () =
@@ -1278,10 +1278,10 @@ let test_detached_ssh_attach () =
           end
         end;
         assert_b "fallback stopped the detached runner" (not (alive ()));
-        Vm_launcher_lib.Clean.remove_state_dir ~state_base state_dir
+        Corral_lib.Clean.remove_state_dir ~state_base state_dir
       end;
       (* Release ONLY this VM's detached slot claim. state_base
-         is the host's real /run/vm-launcher, so rm-ing slot-*.detached
+         is the host's real /run/corral, so rm-ing slot-*.detached
          wholesale erases the claims of every OTHER detached VM — a
          live user session's included — and its slot then gets handed
          to the next launch under a still-running VM: a same-subnet
@@ -1300,7 +1300,7 @@ let test_detached_ssh_attach () =
         (try Sys.readdir state_base with Sys_error _ -> [||]);
       assert_b "detached cleanup removed the state dir"
         (not (Sys.file_exists state_dir));
-      assert_b "`vm-launcher down` succeeds" (rc = 0))
+      assert_b "`corral down` succeeds" (rc = 0))
     (fun () ->
       (* `ls`'s row for this session: the readiness split (booting vs
          detached) is judged by probing the guest's sshd, so only a real
@@ -1383,7 +1383,7 @@ let test_terminal_logout_keeps_vm () =
   write_policy ~path:policy ~project ~env_vars:[]
     ~startup_commands:[ "touch /work/marker-done" ] ();
   List.iter (fun (k, v) -> Unix.putenv k v)
-    [ ("VM_LAUNCHER_FLAKE", resolved_flake ()); ("HOME", home) ];
+    [ ("CORRAL_FLAKE", resolved_flake ()); ("HOME", home) ];
   let out_file = base ^ "/term-out" in
   let in_r, in_w = Unix.pipe ~cloexec:false () in
   Unix.set_close_on_exec in_w;
@@ -1498,16 +1498,16 @@ let test_terminal_logout_keeps_vm () =
       assert_b "VM still running after the logout"
         (try Unix.kill !runner 0; true with _ -> false);
       assert_b "exit note names the reattach command"
-        (contains ("vm-launcher attach " ^ id) out);
+        (contains ("corral attach " ^ id) out);
       assert_b "exit note names the stop command"
-        (contains ("vm-launcher down " ^ id) out);
+        (contains ("corral down " ^ id) out);
       (* And `down` is what ends it. *)
       let rc =
         Sys.command
           (Printf.sprintf "%s down %s >/dev/null 2>&1"
              (Filename.quote bin_path) (Filename.quote id))
       in
-      assert_b "`vm-launcher down` succeeds" (rc = 0);
+      assert_b "`corral down` succeeds" (rc = 0);
       assert_b "VM gone after down"
         (not (try Unix.kill !runner 0; true with _ -> false));
       (* Nothing else will reap a detached session's state dir, so
@@ -1551,16 +1551,16 @@ let cases = [
 ]
 
 (* e2e-concurrent-vms is opt-in (see its comment) and
-   VM_LAUNCHER_E2E_ONLY=<case-name> narrows a run to one case —
+   CORRAL_E2E_ONLY=<case-name> narrows a run to one case —
    useful for iterating on a single boot path without paying for the
    whole suite. *)
 let cases =
   let all =
-    match Sys.getenv_opt "VM_LAUNCHER_E2E_CONCURRENT" with
+    match Sys.getenv_opt "CORRAL_E2E_CONCURRENT" with
     | Some "1" -> cases @ [ "e2e-concurrent-vms", test_concurrent_vms ]
     | _ -> cases
   in
-  match Sys.getenv_opt "VM_LAUNCHER_E2E_ONLY" with
+  match Sys.getenv_opt "CORRAL_E2E_ONLY" with
   | Some spec when spec <> "" ->
     (* Comma-separated list of case names (whitespace trimmed) — e.g.
        run only the --fast cases by naming them all and omitting
@@ -1573,14 +1573,14 @@ let cases =
     (match List.filter (fun (n, _) -> List.mem n wanted) all with
      | [] ->
        Printf.eprintf
-         "VM_LAUNCHER_E2E_ONLY=%s matches no case; known cases: %s\n"
+         "CORRAL_E2E_ONLY=%s matches no case; known cases: %s\n"
          spec (String.concat ", " (List.map fst all));
        exit 1
      | l -> l)
   | _ -> all
 
 let () =
-  match Sys.getenv_opt "VM_LAUNCHER_E2E" with
+  match Sys.getenv_opt "CORRAL_E2E" with
   | Some "1" ->
     install_signal_handlers ();
     let failed = ref 0 in
@@ -1601,7 +1601,7 @@ let () =
     if !failed > 0 then exit 1
   | _ ->
     Printf.printf
-      "skip  e2e-vm tests (set VM_LAUNCHER_E2E=1 to run; \
-       requires KVM + $VM_LAUNCHER_FLAKE pointing at a guest \
+      "skip  e2e-vm tests (set CORRAL_E2E=1 to run; \
+       requires KVM + $CORRAL_FLAKE pointing at a guest \
        flake, default this checkout)\n";
     exit 0

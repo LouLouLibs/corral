@@ -3,7 +3,7 @@
 
     Session layout, [<stateDir>/docker/]:
     - [etc/]: as for Apptainer (profile, gitconfig, init.sh, instructions,
-      proxy CA and allowlist), bound read-only at [/etc/vm-launcher];
+      proxy CA and allowlist), bound read-only at [/etc/corral];
     - [run/]: the ready marker and the egress socket, shared by the proxy
       and the cage;
     - [home/]: the cage's [$HOME], persistent across sessions;

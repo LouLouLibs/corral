@@ -1,5 +1,5 @@
 (** Effectful staging: write the files into [etc_dir] that the guest's
-    vmcfg virtiofs share will expose at [/etc/vm-launcher/].
+    vmcfg virtiofs share will expose at [/etc/corral/].
 
     Each artifact has its own function so the boot path and [--show]
     can both reuse them, and so failures (e.g. a missing secret source)
@@ -44,7 +44,7 @@ val secrets : etc_dir:string -> Policy.t -> unit
 val session_id : etc_dir:string -> string -> unit
 (** Write [etc_dir/session-id] (mode 0644) containing exactly the ID
     string (no trailing newline). Guest reads this back at
-    [/etc/vm-launcher/session-id] via the vmcfg virtiofs share. *)
+    [/etc/corral/session-id] via the vmcfg virtiofs share. *)
 
 val env_vars : etc_dir:string -> (string * string) list -> unit
 (** Write [etc_dir/env-vars] (mode 0644) as a shell-source-able file:
@@ -90,7 +90,7 @@ val policy_json : path:string -> Policy.t -> unit
 (** Write [Policy.to_json p] as compact JSON to [path]. Distinct from
     the other stage functions because the file lives at
     [<state>/policy.json], not under [etc/] — the guest does not see
-    it; the nix-build step reads it via [VM_LAUNCHER_POLICY_JSON]. *)
+    it; the nix-build step reads it via [CORRAL_POLICY_JSON]. *)
 
 val resolve_shares : Policy.t -> Policy.t
 (** Tilde-expand every [shares[].source] and validate it exists. Returns

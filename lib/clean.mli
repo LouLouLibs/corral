@@ -1,4 +1,4 @@
-(** [vm-launcher clean] — delete finished sessions.
+(** [corral clean] — delete finished sessions.
 
     Removes, per session ID: the global registry dir
     [<xdg_state_home>/microvm/sessions/<id>/], the per-project
