@@ -978,3 +978,14 @@ let ids ?(live_only = false) ~xdg_state_home ~state_base () =
   |> List.sort (fun a b -> String.compare b.launched_at a.launched_at)
   |> List.iter (fun e -> print_endline e.id);
   0
+
+(* The microVM half of the unified `corral ls` view (Ls_tui): one row per
+   session, in display order. *)
+type vm_row = { vm_id : string; vm_project : string; vm_state : string; vm_up : string; vm_live : bool }
+
+let vm_rows ~xdg_state_home ~state_base =
+  collect ~xdg_state_home ~state_base
+  |> display_sort
+  |> List.map (fun e ->
+         { vm_id = e.id; vm_project = e.project; vm_state = e.state; vm_up = e.up;
+           vm_live = is_live e.state })

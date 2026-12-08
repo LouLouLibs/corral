@@ -66,9 +66,32 @@ corral: this session starts automatically when a slot frees. Ctrl-C to cancel.
 ## Listing sessions: `ls`
 
 ```bash
-corral ls            # live + stale sessions, plus the newest exited
-corral ls --all      # every recorded session
+corral ls            # on a terminal: a live table of every session
+corral ls --plain    # print the tables instead (also when not a terminal)
+corral ls --all      # with --plain: every recorded session
 ```
+
+On a terminal, `corral ls` shows one live table of every session, microVM,
+Apptainer and Docker alike, refreshed every 5 seconds, with each Slurm
+job's state, node, time left, CPUs and memory:
+
+| Key | Action |
+|---|---|
+| `enter` | a shell in the selected session; the table comes back when you leave it (a microVM: `corral attach`) |
+| `x` | stop it (`scancel`, removing the containers, or `corral down`), after a `y` |
+| `l` | the Slurm job's log, in `less` |
+| `a` | show ended sessions too |
+| `r` | refresh now |
+| `j`/`k`, arrows | move |
+| `q` | quit |
+
+Container sessions are found without their policy: each launch leaves a
+`session.json` in its session dir and registers the dir under
+`<XDG_STATE_HOME>/microvm/cages/`. On a narrow terminal the table drops
+ELAPSED, MEM and CPUS first.
+
+`--plain` prints the microVM table below, then the container sessions
+(live ones; `--all` adds the ended).
 
 | Column | Meaning |
 |---|---|
