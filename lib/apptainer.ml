@@ -444,6 +444,13 @@ let job_script ?is_file (p : Policy.t) o =
   line "apptainer instance run %s \\" (words flags);
   line "    --workdir \"$TMPW\" \\";
   List.iter (fun bd -> line "    %s \\" (bind_flag bd)) (binds ?is_file p o);
+  (* Unfenced, the cage has the host's network but, as for the proxy
+     above, --no-mount bind-paths took the site's resolv.conf and hosts
+     away: without them it can reach an address and resolve no name. *)
+  if not (fenced p || airgap p) then
+    List.iter
+      (fun f -> line "    %s \\" (bind_flag { src = f; dst = f; ro = true }))
+      [ "/etc/resolv.conf"; "/etc/hosts" ];
   line "    \"$IMAGE\" \"$NAME\" /bin/bash %s/init.sh" etc;
   line "";
   line "# Hold the allocation while the instance lives.";
