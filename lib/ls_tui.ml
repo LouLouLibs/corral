@@ -16,6 +16,7 @@ type row = {
   cpus : string;
   mem : string;
   live : bool;
+  dir : string option;
 }
 
 let rows_of ~vms ~cages =
@@ -34,7 +35,7 @@ let rows_of ~vms ~cages =
                  ^ (match c.node with Some n when Cage.live st -> "@" ^ n | _ -> "")
              | Cage.Docker -> c.instance);
           left = st.time_left; elapsed = st.elapsed; cpus = st.cpus; mem = st.mem;
-          live = Cage.live st })
+          live = Cage.live st; dir = Some c.project })
       cages
   in
   let vm_rows =
@@ -42,7 +43,7 @@ let rows_of ~vms ~cages =
       (fun (v : Ls.vm_row) ->
         { target = Vm v.vm_id; backend = "microvm"; project = v.vm_project; session = v.vm_id;
           state = String.uppercase_ascii v.vm_state; where_ = "-"; left = "-"; elapsed = v.vm_up;
-          cpus = "-"; mem = "-"; live = v.vm_live })
+          cpus = "-"; mem = "-"; live = v.vm_live; dir = v.vm_project_dir })
       vms
   in
   (* Live first; within each group, as found. *)
@@ -164,7 +165,7 @@ let render ~width ~height v =
    | List -> if v.message <> "" then add v.message);
   add
     (sgr "2"
-       "enter: shell   x: stop   l: log   a: show ended   r: refresh   j/k: move   q: quit");
+       "enter: shell   d: host shell in its project dir   x: stop   l: log   a: ended   r: refresh   q: quit");
   Buffer.contents b
 
 (* --- keys (pure) ----------------------------------------------------- *)
@@ -211,9 +212,13 @@ let with_raw f =
   set ();
   Fun.protect ~finally:restore (fun () -> f ~suspend:(fun g -> restore (); let x = g () in set (); x))
 
-let run_child argv =
+let run_child ?cwd argv =
   match Unix.fork () with
-  | 0 -> (try Unix.execvp (List.hd argv) (Array.of_list argv) with _ -> exit 127)
+  | 0 -> (
+      try
+        Option.iter Unix.chdir cwd;
+        Unix.execvp (List.hd argv) (Array.of_list argv)
+      with _ -> exit 127)
   | pid ->
       let rec wait () =
         try snd (Unix.waitpid [] pid) with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
@@ -244,11 +249,11 @@ let run ~self ~load =
     flush stdout
   in
   with_raw @@ fun ~suspend ->
-  let child what argv =
+  let child ?cwd ?(note = "") what argv =
     let st =
       suspend (fun () ->
-          Printf.printf "\027[1mcorral ls:\027[0m %s (%s)\n%!" what (String.concat " " argv);
-          let st = run_child argv in
+          Printf.printf "\027[1mcorral ls:\027[0m %s (%s)%s\n%!" what (String.concat " " argv) note;
+          let st = run_child ?cwd argv in
           st)
     in
     let msg =
@@ -299,6 +304,15 @@ let run ~self ~load =
                   match selected () with
                   | Some r when r.live -> v := { !v with mode = Confirm r }
                   | Some r -> v := { !v with message = describe r ^ " is not running" }
+                  | None -> ())
+              | List, Char 'd' -> (
+                  match selected () with
+                  | Some { dir = Some d; _ } when Sys.file_exists d ->
+                      let sh = match Sys.getenv_opt "SHELL" with Some s when s <> "" -> s | _ -> "/bin/bash" in
+                      child ~cwd:d ~note:"\n  on this host, not in the cage; exit to return"
+                        ("host shell in " ^ d) [ sh ]
+                  | Some { dir = Some d; _ } -> v := { !v with message = d ^ " is not on this host" }
+                  | Some _ -> v := { !v with message = "no project dir recorded for this session" }
                   | None -> ())
               | List, Char 'l' -> (
                   match selected () with

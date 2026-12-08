@@ -78,6 +78,7 @@ job's state, node, time left, CPUs and memory:
 | Key | Action |
 |---|---|
 | `enter` | a shell in the selected session; the table comes back when you leave it (a microVM: `corral attach`) |
+| `d` | a shell on this host in the session's project dir (what the cage mounts at `/work`); `exit` returns to the table |
 | `x` | stop it (`scancel`, removing the containers, or `corral down`), after a `y` |
 | `l` | the Slurm job's log, in `less` |
 | `a` | show ended sessions too |

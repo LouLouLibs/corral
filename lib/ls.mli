@@ -101,7 +101,10 @@ val process_alive : int -> bool
 
 (** {2 For the unified view} *)
 
-type vm_row = { vm_id : string; vm_project : string; vm_state : string; vm_up : string; vm_live : bool }
+type vm_row = {
+  vm_id : string; vm_project : string; vm_state : string; vm_up : string; vm_live : bool;
+  vm_project_dir : string option;  (* the host dir shared at /work *)
+}
 
 val vm_rows : xdg_state_home:string -> state_base:string -> vm_row list
 (** Every microVM session the registry knows, live ones first. *)

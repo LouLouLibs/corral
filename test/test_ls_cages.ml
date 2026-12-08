@@ -88,7 +88,8 @@ let st state = { Cage.state; time_left = "1:00"; elapsed = "0:10"; cpus = "4"; m
 let test_rows_and_render () =
   let rows =
     Ls_tui.rows_of
-      ~vms:[ { Ls.vm_id = "vm-1"; vm_project = "p"; vm_state = "running"; vm_up = "1h"; vm_live = true } ]
+      ~vms:[ { Ls.vm_id = "vm-1"; vm_project = "p"; vm_state = "running"; vm_up = "1h"; vm_live = true;
+           vm_project_dir = None } ]
       ~cages:[ (cage "corral-a", st "ENDED"); (cage ~session:(Some "east") "corral-b", st "RUNNING") ]
   in
   check "live rows first"
@@ -96,6 +97,7 @@ let test_rows_and_render () =
   let r = List.hd rows in
   check "job@node while live" (r.where_ = "1@n1");
   check "project is the folder" (r.project = "myproject");
+  check "the host dir behind /work" (r.dir = Some "/data/myproject");
   let v = { Ls_tui.rows; cursor = 0; show_all = false; mode = List; message = ""; updated = "" } in
   let wide = Ls_tui.render ~width:140 ~height:30 v in
   check "ended hidden by default" (contains "1 ended hidden" wide && not (contains "ENDED" wide));

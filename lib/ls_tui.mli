@@ -1,7 +1,9 @@
 (** [corral ls] on a terminal: a live table of every session (microVM,
     Apptainer, Docker), refreshed every 5 s, in the manner of
     slurm-monitor. Keys: [enter] a shell in the selected session (the
-    table comes back when it exits), [x] stop it after a [y], [l] its
+    table comes back when it exits), [d] a shell on this host in the
+    session's project dir (what the cage mounts at [/work]), [x] stop it
+    after a [y], [l] its
     Slurm log, [a] show ended sessions too, [r] refresh, [j]/[k] or the
     arrows to move, [q] quit. *)
 
@@ -19,6 +21,7 @@ type row = {
   cpus : string;
   mem : string;
   live : bool;
+  dir : string option;  (** the host project dir, mounted at [/work] *)
 }
 
 val rows_of : vms:Ls.vm_row list -> cages:(Cage.t * Cage.status) list -> row list
