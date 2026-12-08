@@ -109,6 +109,8 @@ let test_job_fenced () =
   check "proxy gets the host's DNS"
     (contains "--bind /etc/resolv.conf:/etc/resolv.conf:ro" j
      && index_of "/etc/resolv.conf" j < index_of "apptainer instance run" j);
+  check "fenced: the cage itself gets no resolver"
+    (not (contains "--bind '/etc/resolv.conf" j));
   check "proxy before the cage"
     (index_of "corral-egress-proxy" j < index_of "apptainer instance run" j);
   check "hostname" (contains "'--hostname' 'myhost'" j);
@@ -133,6 +135,9 @@ let test_job_unfenced_gpu () =
   bash_n "job unfenced" j;
   check "no proxy" (not (contains "corral-egress-proxy" j));
   check "host network" (not (contains "'--network' 'none'" j));
+  check "and the host's DNS, in the cage"
+    (contains "--bind '/etc/resolv.conf:/etc/resolv.conf:ro'" j
+     && contains "--bind '/etc/hosts:/etc/hosts:ro'" j);
   check "gres" (contains "#SBATCH --gres=gpu:1" j);
   check "nv" (contains "'--nv'" j)
 
@@ -140,7 +145,8 @@ let test_job_airgap () =
   let p = policy ~mode:Policy.Airgap () in
   let j = Apptainer.job_script p (opts ()) in
   check "airgap: no network" (contains "'--network' 'none'" j);
-  check "airgap: no proxy" (not (contains "corral-egress-proxy" j))
+  check "airgap: no proxy" (not (contains "corral-egress-proxy" j));
+  check "airgap: no resolver" (not (contains "/etc/resolv.conf" j))
 
 let test_profile () =
   let p = policy () in
