@@ -52,7 +52,7 @@ corral --show          # resolve the policy + egress allowlist, no boot
 corral                 # boot the VM and attach this terminal
 #   … work inside; Ctrl-D leaves the VM running …
 corral attach          # another shell in it, from any terminal
-corral ls              # what's running, for how long, with which agents
+corral ls              # every session, live: enter for a shell, x to stop
 corral down            # power it off
 ```
 

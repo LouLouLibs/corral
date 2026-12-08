@@ -76,7 +76,9 @@ the session's `etc/`, `run/` and `proxy/` live under
 `<stateDir>/docker/sessions/NAME/`; the hostname and both container names
 get `-NAME`; `$CORRAL_SESSION` is set inside; `$HOME`
 (`<stateDir>/docker/home`) is shared, with a startup log per session.
-`shell` and `down` need the same `--session` as `up`. The cages split this
+`shell` and `down` need the same `--session` as `up`; `corral ls` lists
+them all and opens a shell in any (see
+[Listing sessions](../running.md#listing-sessions-ls)). The cages split this
 machine's CPUs and memory, each up to `resources`.
 
 ## Two containers and the fence

@@ -68,7 +68,7 @@ corral --detach        # boot it headless and return to the prompt
 corral --console       # this terminal is the VM console; logging out powers it off
 corral attach          # open a shell in a running VM — as many terminals as you like
 corral down            # power off a detached VM
-corral ls              # what is running, for how long, with which agents
+corral ls              # every session, live: enter for a shell, x to stop
 ```
 
 A VM does not have to own the terminal that launched it. On a terminal, a plain launch boots the VM headless and attaches you over ssh, so logging out leaves it running and prints the `attach` / `down` commands. `--detach` boots it without attaching, `attach` gives each terminal its own independent shell over ssh on a host-only network, and it lives until `down`. `--console` keeps the old foreground mode, where the launching terminal is the VM's console and owns its lifetime.

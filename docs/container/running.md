@@ -147,3 +147,6 @@ corral apptainer --policy envs/vm/apptainer.ncl sessions
   `--session` you get the unnamed session, as before. `shell` needs the
   same `--session` as `--submit`; with none running it lists those that are.
 - Each session is a separate job: count their CPUs together.
+- `corral ls` shows every session of every project in one live table;
+  `enter` opens a shell in the selected one. See
+  [Listing sessions](../running.md#listing-sessions-ls).

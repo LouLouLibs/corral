@@ -75,6 +75,8 @@ On a terminal, `corral ls` shows one live table of every session, microVM,
 Apptainer and Docker alike, refreshed every 5 seconds, with each Slurm
 job's state, node, time left, CPUs and memory:
 
+![corral ls: two Slurm sessions of one project, one running and one queued, a Docker cage, and an ended session below](/ls-live.svg)
+
 | Key | Action |
 |---|---|
 | `enter` | a shell in the selected session; the table comes back when you leave it (a microVM: `corral attach`) |
