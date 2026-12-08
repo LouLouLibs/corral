@@ -40,3 +40,9 @@
  (name test_docker)
  (libraries corral_lib yojson)
  (deps (glob_files fixtures/*.json)))
+
+; `corral ls` for containers: session records, discovery, the live view's
+; rendering and keys (pure parts only; the loop needs a terminal).
+(test
+ (name test_ls_cages)
+ (libraries corral_lib yojson))

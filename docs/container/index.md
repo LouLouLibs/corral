@@ -110,5 +110,7 @@ copy of `policy/contract.ncl` (see
 - **Lifetime:** the session is a Slurm job, so it ends at the job's time
   limit, not at `corral down`. See
   [how long a session lives](running.md#how-long-a-session-lives).
-- **No `attach`, `down` or `ls`:** `corral apptainer … shell` opens a
-  shell, `scancel` stops the job, and `squeue` lists it.
+- **No `attach` or `down`:** `corral apptainer … shell` opens a shell and
+  `scancel` stops the job. `corral ls` lists the session, and from its
+  live table `enter` opens a shell and `x` stops it; see
+  [Listing sessions](../running.md#listing-sessions-ls).

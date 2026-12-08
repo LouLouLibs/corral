@@ -40,7 +40,11 @@ Usage:
                             the host-only tap network). Without ID: the
                             running VM for this project, or the only one.
   corral down [ID]     power off a detached VM and release its slot
-  corral ls [--all]    list sessions (newest 10; --all for everything)
+  corral ls [--all] [--plain]
+                       every session (microVM, apptainer, docker); on a
+                       terminal a live table: enter opens a shell, x
+                       stops, l shows the log, q quits. --plain (or no
+                       terminal): print the tables instead
   corral clean ID...   delete finished sessions by ID (registry
                             entry, per-project symlink, and any stale
                             /run state dir + orphaned virtiofsds);
@@ -239,16 +243,38 @@ let subcommand_args () =
   Array.to_list (Array.sub Sys.argv 2 (Array.length Sys.argv - 2))
 
 let do_ls args =
-  let all = ref false in
+  let all = ref false and plain = ref false in
   List.iter
     (fun a ->
       match a with
       | "--all" -> all := true
+      | "--plain" -> plain := true
       | s ->
           Util.log_error "ls: unknown arg '%s'" s;
           exit 2)
     args;
-  Ls.run ~all:!all ~xdg_state_home:(xdg_state_home ()) ~state_base ();
+  let xdg_state_home = xdg_state_home () in
+  let cage_rows () =
+    Ls_tui.rows_of ~vms:[] ~cages:(Cage.statuses (Cage.discover ~xdg_state_home))
+  in
+  if (not !plain) && Unix.isatty Unix.stdin && Unix.isatty Unix.stdout then
+    Ls_tui.run ~self:Sys.executable_name ~load:(fun () ->
+        Ls_tui.rows_of ~vms:(Ls.vm_rows ~xdg_state_home ~state_base)
+          ~cages:(Cage.statuses (Cage.discover ~xdg_state_home)))
+  else begin
+    (* Plain: the microVM table as before, then the containers. *)
+    let vms = Ls.vm_rows ~xdg_state_home ~state_base <> [] in
+    if vms then Ls.run ~all:!all ~xdg_state_home ~state_base ();
+    let cages = cage_rows () in
+    let shown = List.filter (fun (r : Ls_tui.row) -> !all || r.live) cages in
+    if shown <> [] then begin
+      if vms then print_newline ();
+      Ls_tui.print_plain ~all:!all cages
+    end;
+    let ended = List.length cages - List.length shown in
+    if ended > 0 then Printf.printf "... %d ended container session(s) (corral ls --all)\n" ended;
+    if (not vms) && cages = [] then print_endline "no sessions found"
+  end;
   exit 0
 
 let do_clean args =
@@ -1002,6 +1028,12 @@ let do_apptainer args =
     in
     Unix.execvp (List.hd argv) (Array.of_list argv)
   in
+  (* What `corral ls` reads to list this session without the policy. *)
+  let register_cage () =
+    Cage.register ~xdg_state_home:(xdg_state_home ())
+      { Cage.backend = Cage.Apptainer; dir = s; project; session = !session; instance;
+        runtime = []; job_id = None; node = None }
+  in
   let ready_file = s ^ "/run/ready" in
   (* A marker from an earlier session would read as this one being ready. *)
   let clear_ready () = try Sys.remove ready_file with Sys_error _ -> () in
@@ -1090,6 +1122,7 @@ let do_apptainer args =
   | `Submit ->
       check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      register_cage ();
       clear_ready ();
       (match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:[| "sbatch"; "--parsable"; job |] () with
        | Unix.WEXITED 0, out ->
@@ -1106,6 +1139,7 @@ let do_apptainer args =
   | `Attach jobid ->
       check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
+      register_cage ();
       let log = s ^ "/attach.log" in
       (* Detached step: it holds the instance for as long as the
          allocation lives, independent of this terminal. *)
@@ -1494,6 +1528,9 @@ let do_docker args =
           let src = s ^ "/etc/" ^ f in
           if Sys.file_exists src then Sys.rename src (s ^ "/proxy/" ^ f))
         Docker.proxy_only;
+      Cage.register ~xdg_state_home:(xdg_state_home ())
+        { Cage.backend = Cage.Docker; dir = s; project; session = !session; instance = o.name;
+          runtime = rt :: o.runtime_args; job_id = None; node = None };
       if not as_root then begin
         Util.write_file ~perm:0o644 (s ^ "/passwd") (Docker.passwd p o);
         Util.write_file ~perm:0o644 (s ^ "/group") (Docker.group p o)

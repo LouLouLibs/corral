@@ -5,7 +5,7 @@ corral [--policy PATH] [--detach | --console] [--egress MODE] [--show]
             [--keep-state] [--fast]
 corral attach [ID]
 corral down [ID]
-corral ls [--all]
+corral ls [--all] [--plain]
 corral clean ID… | --exited
 corral --version | --version-long
 corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | sessions | --print-policy)
@@ -33,7 +33,7 @@ corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | 
 |---|---|
 | `attach [ID]` | Open an independent shell in a running VM over ssh. Without `ID`: this project's VM, or the only one. Prints the reattach/stop commands on exit. |
 | `down [ID]` | Power off a detached (or orphaned) VM, release its slot and remove its state dir (the session then lists as `exited`). Refuses a VM still owned by its launching terminal. |
-| `ls [--all]` | List sessions: live and stale first, then the newest exited (`--all`: everything). See [Running VMs](running.md#listing-sessions-ls). |
+| `ls [--all] [--plain]` | Every session, microVM and container. On a terminal, a live table: `enter` opens a shell, `d` a host shell in the project dir, `x` stops, `l` shows the log, `q` quits. `--plain` (or no terminal) prints tables; `--all` adds exited sessions. See [Running VMs](running.md#listing-sessions-ls). |
 | `clean ID…` / `clean --exited` | Delete finished sessions: registry entry, per-project link, stale `/run` state, orphaned `virtiofsd`s. Refuses running sessions. |
 
 ## The container: `apptainer`
