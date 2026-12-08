@@ -54,13 +54,40 @@ let rows_of ~vms ~cages =
 
 let sgr code s = "\027[" ^ code ^ "m" ^ s ^ "\027[0m"
 
-let colour_state s =
-  match s with
-  | "RUNNING" -> sgr "32" s
-  | "PENDING" | "CONFIGURING" | "BOOTING" | "BUILDING" -> sgr "33" s
-  | "COMPLETING" | "DETACHED" -> sgr "36" s
-  | "ENDED" | "STOPPED" | "EXITED" -> sgr "2" s
-  | _ -> sgr "31" s
+(* slurm-monitor's palette (xterm-256 colours). *)
+type style = { fg : int option; bg : int option; bold : bool }
+
+let style ?fg ?bg ?(bold = false) () = { fg; bg; bold }
+
+let paint st s =
+  let codes =
+    (if st.bold then [ "1" ] else [])
+    @ (match st.fg with Some c -> [ "38;5;" ^ string_of_int c ] | None -> [])
+    @ match st.bg with Some c -> [ "48;5;" ^ string_of_int c ] | None -> []
+  in
+  if codes = [] then s else sgr (String.concat ";" codes) s
+
+let title_st = style ~fg:215 ~bold:true ()
+let count_st = style ~fg:117 ()
+let dim_st = style ~fg:243 ()
+let key_st = style ~fg:215 ~bold:true ()
+let warn_st = style ~fg:214 ()
+let danger_st = style ~fg:203 ~bold:true ()
+let header_st = style ~fg:230 ~bg:236 ~bold:true ()
+let even_st = style ~fg:254 ()
+let odd_st = style ~fg:250 ~bg:234 ()
+let selected_st = style ~fg:230 ~bg:62 ()
+let ended_header_st = style ~fg:243 ~bg:235 ~bold:true ()
+let ended_st = style ~fg:243 ()
+let ended_alt_st = style ~fg:240 ~bg:233 ()
+let ended_selected_st = style ~fg:254 ~bg:238 ()
+
+let state_colour = function
+  | "RUNNING" -> 114
+  | "PENDING" | "BOOTING" | "BUILDING" -> 221
+  | "COMPLETING" | "CONFIGURING" | "DETACHED" -> 75
+  | "ENDED" | "STOPPED" | "EXITED" -> 243
+  | _ -> 203
 
 let fit w s =
   let n = String.length s in
@@ -68,43 +95,58 @@ let fit w s =
   else if w <= 1 then String.sub s 0 w
   else String.sub s 0 (w - 1) ^ "~"
 
-let columns =
+let all_columns =
   [ ("BACKEND", 9, fun r -> r.backend);
-    ("PROJECT", 20, fun r -> r.project);
-    ("SESSION", 14, fun r -> r.session);
+    ("PROJECT", 24, fun r -> r.project);
+    ("SESSION", 16, fun r -> r.session);
     ("STATE", 11, fun r -> r.state);
-    ("JOB/WHERE", 22, fun r -> r.where_);
+    ("JOB/WHERE", 24, fun r -> r.where_);
     ("LEFT", 11, fun r -> r.left);
     ("ELAPSED", 11, fun r -> r.elapsed);
     ("CPUS", 5, fun r -> r.cpus);
-    ("MEM", 7, fun r -> r.mem) ]
+    ("MEM", 8, fun r -> r.mem) ]
+
+(* The plain table keeps fixed widths, for grep and eyes alike. *)
+let columns = all_columns
 
 (* On a narrow terminal, columns go in this order until the rest fit. *)
 let drop_order = [ "ELAPSED"; "MEM"; "CPUS"; "BACKEND"; "LEFT"; "JOB/WHERE" ]
 
-let columns_for ~width =
-  let total cols = List.fold_left (fun a (_, w, _) -> a + w + 1) (-1) cols in
+let pad = 2 (* after each cell *)
+let margin = 2 (* before the first, inside the row's colour *)
+
+(* Each column as wide as its widest cell (capped), then dropped in
+   [drop_order] until the table fits [width]. *)
+let layout ~width rows =
+  let sized =
+    List.map
+      (fun (h, cap, f) ->
+        let w = List.fold_left (fun a r -> max a (String.length (f r))) (String.length h) rows in
+        (h, min cap w, f))
+      all_columns
+  in
+  let total cols = List.fold_left (fun a (_, w, _) -> a + w + pad) margin cols in
   let rec go cols = function
     | [] -> cols
     | d :: rest -> if total cols <= width then cols else go (List.filter (fun (h, _, _) -> h <> d) cols) rest
   in
-  go columns drop_order
+  go sized drop_order
 
-let line_of ~width r =
-  let cols = columns_for ~width in
-  let cells =
-    List.map
-      (fun (h, w, f) ->
-        let s = String.trim (fit w (f r)) in
-        if h = "STATE" then colour_state s ^ String.make (max 0 (w - String.length s)) ' '
-        else fit w (f r))
-      cols
-  in
-  let plain = String.concat " " (List.map (fun (_, w, f) -> fit w (f r)) cols) in
-  if String.length plain <= width then String.concat " " cells else fit width plain
+let header_line st cols =
+  paint st (String.make margin ' ' ^ String.concat "" (List.map (fun (h, w, _) -> fit (w + pad) h) cols))
 
-let header ~width =
-  fit width (String.concat " " (List.map (fun (h, w, _) -> fit w h) (columns_for ~width)))
+let row_line st cols r =
+  paint st (String.make margin ' ')
+  ^ String.concat ""
+      (List.map
+         (fun (h, w, f) ->
+           let cell = fit (w + pad) (fit w (f r)) in
+           if h = "STATE" then
+             (* The state's colour over the row's background. *)
+             paint { st with fg = Some (state_colour r.state); bold = true } (fit w (f r))
+             ^ paint st (String.make pad ' ')
+           else paint st cell)
+         cols)
 
 type mode = List | Confirm of row
 
@@ -115,6 +157,7 @@ type view = {
   mode : mode;
   message : string;
   updated : string;
+  next_in : int;
 }
 
 let visible v = if v.show_all then v.rows else List.filter (fun r -> r.live) v.rows
@@ -132,41 +175,70 @@ let stop_command r =
   | Cage_session c -> Cage.stop_argv c
 
 let render ~width ~height v =
-  let b = Buffer.create 4096 in
+  let b = Buffer.create 8192 in
   let add s = Buffer.add_string b s; Buffer.add_string b "\027[K\r\n" in
   let rows = visible v in
-  let live = List.length (List.filter (fun r -> r.live) v.rows) in
+  let live_rows = List.filter (fun r -> r.live) rows
+  and ended_rows = List.filter (fun r -> not r.live) rows in
+  let n_live = List.length (List.filter (fun r -> r.live) v.rows) in
   let hidden = List.length v.rows - List.length rows in
-  add
-    (sgr "1" "corral sessions"
-    ^ Printf.sprintf "  %d live%s   %s" live
-        (if hidden > 0 then Printf.sprintf ", %d ended hidden (a)" hidden else "")
-        v.updated);
   add "";
-  add (sgr "1" (header ~width));
-  let room = max 1 (height - 7) in
+  add
+    (paint title_st "  \xe2\x97\x86 corral sessions" ^ "  " ^ paint count_st (string_of_int n_live)
+    ^ paint dim_st " live"
+    ^ (if hidden > 0 then paint dim_st (Printf.sprintf "   \xc2\xb7 %d ended hidden (a)" hidden) else ""));
+  add (paint dim_st "  \xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80");
+  add "";
+  let cols = layout ~width rows in
+  (* Rows that fit: the window follows the cursor over live then ended. *)
+  let room = max 1 (height - 12) in
   let first = if v.cursor >= room then v.cursor - room + 1 else 0 in
-  if rows = [] then add (sgr "2" "  no sessions (a: show ended ones)")
-  else
+  let in_window i = i >= first && i < first + room in
+  let n_live_vis = List.length live_rows in
+  if live_rows = [] then add (paint dim_st "  No live sessions.")
+  else begin
+    add (header_line header_st cols);
     List.iteri
       (fun i r ->
-        if i >= first && i < first + room then begin
-          let l = line_of ~width r in
-          add (if i = v.cursor then "\027[7m" ^ l ^ "\027[0m" else l)
-        end)
-      rows;
+        if in_window i then
+          add (row_line (if i = v.cursor then selected_st else if i mod 2 = 0 then even_st else odd_st) cols r))
+      live_rows
+  end;
+  if ended_rows <> [] then begin
+    add "";
+    add (paint dim_st "  Ended");
+    add (header_line ended_header_st cols);
+    List.iteri
+      (fun j r ->
+        let i = n_live_vis + j in
+        if in_window i then
+          add
+            (row_line
+               (if i = v.cursor then ended_selected_st else if j mod 2 = 0 then ended_st else ended_alt_st)
+               cols r))
+      ended_rows
+  end;
   add "";
   (match v.mode with
    | Confirm r ->
        add
-         (sgr "1;31"
-            (Printf.sprintf "Stop %s? This runs: %s   y: stop, any other key: keep" (describe r)
-               (match stop_command r with Some a -> String.concat " " a | None -> "-")))
-   | List -> if v.message <> "" then add v.message);
+         (paint danger_st
+            (Printf.sprintf "  Stop %s? This runs: %s" (describe r)
+               (match stop_command r with Some a -> String.concat " " a | None -> "-")));
+       add ("  " ^ paint key_st "y" ^ paint dim_st " stop   any other key: keep")
+   | List -> add (if v.message <> "" then paint warn_st ("  " ^ v.message) else ""));
+  let key k label = paint key_st k ^ paint dim_st (" " ^ label ^ "  ") in
   add
-    (sgr "2"
-       "enter: shell   d: host shell in its project dir   x: stop   l: log   a: ended   r: refresh   q: quit");
+    (paint dim_st (Printf.sprintf "  Updated %s  \xc2\xb7  next in %ds  \xc2\xb7  " v.updated v.next_in)
+    ^ key "j/k" "navigate" ^ key "r" "refresh" ^ key "a" (if v.show_all then "hide ended" else "show ended"));
+  add
+    ("  " ^ key "enter" "shell in the cage" ^ key "d" "host shell in its project dir" ^ key "l" "log"
+   ^ key "x" "stop" ^ key "q" "quit");
   Buffer.contents b
+
+(* Plain-table header (no colour), as wide as [columns]. *)
+let header ~width =
+  fit width (String.concat " " (List.map (fun (h, w, _) -> fit w h) columns))
 
 (* --- keys (pure) ----------------------------------------------------- *)
 
@@ -234,12 +306,21 @@ let now () =
   Printf.sprintf "%02d:%02d:%02d" t.tm_hour t.tm_min t.tm_sec
 
 let run ~self ~load =
-  let v = ref { rows = load (); cursor = 0; show_all = false; mode = List; message = ""; updated = now () } in
+  let every = 5.0 in
+  let v =
+    ref { rows = load (); cursor = 0; show_all = false; mode = List; message = ""; updated = now ();
+          next_in = int_of_float every }
+  in
+  let last = ref (Unix.gettimeofday ()) in
   let clamp () =
     let n = List.length (visible !v) in
     v := { !v with cursor = max 0 (min !v.cursor (n - 1)) }
   in
-  let refresh () = v := { !v with rows = load (); updated = now () }; clamp () in
+  let refresh () =
+    v := { !v with rows = load (); updated = now () };
+    last := Unix.gettimeofday ();
+    clamp ()
+  in
   let selected () = List.nth_opt (visible !v) !v.cursor in
   let draw () =
     let width, height = term_size () in
@@ -270,9 +351,11 @@ let run ~self ~load =
   let quit = ref false in
   let buf = Bytes.create 64 in
   while not !quit do
+    let left = every -. (Unix.gettimeofday () -. !last) in
+    v := { !v with next_in = max 0 (int_of_float (Float.round left)) };
     draw ();
-    match Unix.select [ Unix.stdin ] [] [] 5.0 with
-    | [], _, _ -> refresh ()
+    match Unix.select [ Unix.stdin ] [] [] (Float.min 1.0 (Float.max 0.05 left)) with
+    | [], _, _ -> if Unix.gettimeofday () -. !last >= every then refresh ()
     | _ ->
         let n = try Unix.read Unix.stdin buf 0 64 with Unix.Unix_error (Unix.EINTR, _, _) -> 0 in
         if n = 0 then ()

@@ -36,6 +36,7 @@ type view = {
   mode : mode;
   message : string;
   updated : string;
+  next_in : int;  (** seconds to the next refresh *)
 }
 
 val render : width:int -> height:int -> view -> string

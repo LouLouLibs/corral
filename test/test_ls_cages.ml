@@ -98,15 +98,17 @@ let test_rows_and_render () =
   check "job@node while live" (r.where_ = "1@n1");
   check "project is the folder" (r.project = "myproject");
   check "the host dir behind /work" (r.dir = Some "/data/myproject");
-  let v = { Ls_tui.rows; cursor = 0; show_all = false; mode = List; message = ""; updated = "" } in
+  let v = { Ls_tui.rows; cursor = 0; show_all = false; mode = List; message = ""; updated = "";
+            next_in = 5 } in
   let wide = Ls_tui.render ~width:140 ~height:30 v in
   check "ended hidden by default" (contains "1 ended hidden" wide && not (contains "ENDED" wide));
   check "all columns when wide" (contains "ELAPSED" wide && contains "MEM" wide);
-  let narrow = Ls_tui.render ~width:70 ~height:30 v in
+  let narrow = Ls_tui.render ~width:62 ~height:30 v in
   check "narrow drops elapsed and mem first"
     (not (contains "ELAPSED" narrow) && not (contains "MEM" narrow) && contains "STATE" narrow);
   let all = Ls_tui.render ~width:140 ~height:30 { v with show_all = true } in
-  check "a shows ended" (contains "ENDED" all);
+  check "a shows ended, in their own table" (contains "ENDED" all && contains "Ended" all);
+  check "the selected row is highlighted" (contains "48;5;62" wide);
   let confirm = Ls_tui.render ~width:140 ~height:30 { v with mode = Confirm r } in
   check "confirmation names the command" (contains "This runs: scancel 1" confirm)
 
