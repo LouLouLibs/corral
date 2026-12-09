@@ -138,6 +138,10 @@
         # PATH by the guest module; exported here so a host can drop it on
         # PATH too (it prints nothing off-VM), keeping one source of truth.
         corral-egress-status = import ./nix/guest/corral-egress-status.nix { inherit pkgs; };
+        # `corral apptainer build` without a site flake (#33): the policy's
+        # tools from stock nixpkgs, the policy from $CORRAL_IMAGE_POLICY_JSON
+        # (so it needs --impure).
+        policyImage = mkImage { };
         # Small image built by CI so the mkImage path is exercised on every PR.
         # Built from a policy, as `--print-policy` prints it (#22); the
         # agent's package is jq here only to keep the image small.

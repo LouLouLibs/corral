@@ -597,6 +597,7 @@ let apptainer_usage =
   corral apptainer --policy PATH [--project DIR] [--session NAME] shell
   corral apptainer --policy PATH [--project DIR] sessions
   corral apptainer --policy PATH --print-policy
+  corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print            print the job script; stage nothing (default)
@@ -614,11 +615,23 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print-policy     print the policy as JSON, exported through this
                      binary's contract: what mkImage { policy = ...; }
                      builds an image from
+  build              make the policy's image (apptainer.image, a SIF) from
+                     the policy: nix build of mkImage, then apptainer build,
+                     then the new SIF renamed over the old one. Alone it
+                     prints the script; --local runs it here.
+                     --submit SBATCH_OPTS sbatches it, with SBATCH_OPTS (one
+                     string, required) on sbatch's command line as you
+                     would type them there, e.g.
+                       build --submit "--cpus-per-task=8 --mem=32G --time=4:00:00"
+                     They win over the job's account, partition and exclude
+                     (from apptainer.slurm). --wait waits for the job. An
+                     image whose manifest already covers the policy is left
+                     alone unless --force.
 
 Before --submit and --attach-to, the image's manifest (written by mkImage)
 is compared with the policy: a tool or R package the policy lists and the
 image lacks stops the start, with what to rebuild. --ignore-image-mismatch
-starts anyway.
+starts anyway; `build` makes a new one.
 
 --submit and --attach-to wait for the session to be ready, then open its
 shell; leaving that shell leaves the session running. With --detach (or
@@ -637,6 +650,9 @@ them in a host file that merges into it:
                 exclude = ["node07"] },
       binds = [ { source = "/scratch/cache", readOnly = true, optional = true } ],
       env = { NAME = "value" },
+      # for `build`: a site flake whose `default` calls mkImage (overlays,
+      # extraTools); Nix from a writable Apptainer sandbox
+      build = { flake = "/path/to/site-image", nixSandbox = "/scratch/nix-sandbox" },
     },
   }
 
@@ -818,9 +834,17 @@ let do_apptainer args =
   and account = ref None and gpu = ref None and extra = ref []
   and mode = ref `Print and egress = ref None and detach = ref false
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
-  and ignore_mismatch = ref false and job_name = ref None and session = ref None in
+  and ignore_mismatch = ref false and job_name = ref None and session = ref None
+  and build = ref (List.mem "build" args) and force = ref false and wait = ref false
+  and sbatch_opts = ref "" in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
+  in
+  (* What `build --submit` must not take for its sbatch options: a word
+     of this command line, not of sbatch's. *)
+  let corral_flags =
+    [ "--wait"; "--force"; "--local"; "--print"; "--detach"; "--print-policy";
+      "--ignore-image-mismatch"; "--no-exclude-launch-node"; "--submit"; "build" ]
   in
   let rec parse = function
     | [] -> ()
@@ -868,14 +892,31 @@ let do_apptainer args =
     | "--print" :: r -> mode := `Print; parse r
     | "--print-policy" :: r -> mode := `Print_policy; parse r
     | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
+    (* For build, --submit takes the job's sbatch options (#33): the size
+       of a build is the cluster's business, not the policy's. *)
+    | "--submit" :: v :: r
+      when !build && String.trim v <> "" && not (List.mem v corral_flags) ->
+        sbatch_opts := v; mode := `Submit; parse r
+    | "--submit" :: _ when !build ->
+        bad "apptainer: build --submit needs the job's sbatch options as one string, e.g.\n  \
+             build --submit \"--cpus-per-task=8 --mem=32G --time=4:00:00\""
     | "--submit" :: r -> mode := `Submit; parse r
     | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
     | "shell" :: r -> mode := `Shell; parse r
     | "sessions" :: r -> mode := `Sessions; parse r
+    | "build" :: r -> build := true; parse r
+    | "--local" :: r -> mode := `Local; parse r
+    | "--force" :: r -> force := true; parse r
+    | "--wait" :: r -> wait := true; parse r
     | a :: _ -> bad "apptainer: unknown argument %S" a
   in
   parse args;
+  (match !build, !mode with
+   | true, (`Print | `Local | `Submit) -> ()
+   | true, _ -> bad "apptainer: build takes --print, --local or --submit"
+   | false, `Local -> bad "apptainer: --local is for build"
+   | false, _ -> if !force || !wait then bad "apptainer: --force and --wait are for build");
   let path =
     match !policy with
     | Some p -> p
@@ -890,8 +931,9 @@ let do_apptainer args =
     | Ok p -> p
     | Error m -> Util.log_error "parse %s: %s" path m; exit 2
   in
+  let policy_json = Yojson.Safe.pretty_to_string (Policy.to_json p) in
   if !mode = `Print_policy then begin
-    print_endline (Yojson.Safe.pretty_to_string (Policy.to_json p));
+    print_endline policy_json;
     exit 0
   end;
   let policy_project = p.project in
@@ -979,7 +1021,7 @@ let do_apptainer args =
       account = !account |? a.account; gpu = !gpu |? a.gpu;
       exclude =
         (match !mode with
-         | `Attach _ | `Shell | `Sessions | `Print_policy -> []
+         | `Attach _ | `Shell | `Sessions | `Print_policy | `Local -> []
          | _ -> Lazy.force exclude);
       (* --job-name is taken as given; the policy's gets the session's
          suffix, as the default (the instance) already has it. *)
@@ -1081,40 +1123,144 @@ let do_apptainer args =
   (* #22: a policy that lists a tool its image lacks fails here, not as a
      missing command inside the cage. Only a local SIF is read (a
      docker:// reference would be pulled for it). *)
-  let check_image () =
-    let image = image_or_die () in
-    if Sys.file_exists image then
+  let says_gaps (tools, rpk) =
+    let says what l = if l = [] then [] else [ Printf.sprintf "%s %s" what (String.concat ", " l) ] in
+    String.concat "; " (says "tools" tools @ says "R packages" rpk)
+  in
+  let image_status image =
+    if not (Sys.file_exists image) then `Missing
+    else
       match
         Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"apptainer"
           ~args:[| "apptainer"; "exec"; "--cleanenv"; "--containall"; image; "cat"; Apptainer.manifest_path |] ()
       with
-      | exception _ -> Util.log_warn "image check: could not run apptainer; not checked"
+      | exception _ -> `Unchecked "could not run apptainer"
       | Unix.WEXITED 0, out -> (
           match Apptainer.image_gaps p (Yojson.Safe.from_string out) with
-          | exception Yojson.Json_error _ | Error _ ->
-              Util.log_warn "image check: %s has an unreadable manifest; not checked" image
-          | Ok ([], []) -> ()
-          | Ok (tools, rpk) ->
-              let says what l = if l = [] then [] else [ Printf.sprintf "%s %s" what (String.concat ", " l) ] in
-              let gaps = String.concat "; " (says "tools" tools @ says "R packages" rpk) in
-              if !ignore_mismatch then
-                Util.log_warn "WARNING \xe2\x80\x94 the image lacks what the policy lists (%s); starting anyway" gaps
-              else begin
-                Util.log_error
-                  "the image %s lacks what the policy lists: %s.\n\
-                   Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from\n\
-                   `corral apptainer --policy %s --print-policy`), or pass\n\
-                   --ignore-image-mismatch to start without them."
-                  image gaps path;
-                exit 1
-              end)
-      | _ ->
-          Util.log_warn
-            "image check: %s has no %s (built before corral 0.4.0?); tools not checked"
-            image Apptainer.manifest_path
+          | exception Yojson.Json_error _ -> `Unchecked "unreadable manifest"
+          | Error _ -> `Unchecked "unreadable manifest"
+          | Ok ([], []) -> `Current
+          | Ok g -> `Gaps g)
+      | _ -> `Unchecked ("no " ^ Apptainer.manifest_path ^ " (built before corral 0.4.0?)")
   in
+  let build_hint =
+    Printf.sprintf "corral apptainer --policy %s build --submit \"SBATCH OPTIONS\"" (Filename.quote path)
+  in
+  let check_image () =
+    let image = image_or_die () in
+    match image_status image with
+    | `Missing when not (Filename.is_relative image) ->
+        Util.log_error "no image at %s; make it with\n  %s" image build_hint;
+        exit 1
+    | `Missing | `Current -> ()
+    | `Unchecked why -> Util.log_warn "image check: %s: %s; tools not checked" image why
+    | `Gaps g ->
+        if !ignore_mismatch then
+          Util.log_warn "WARNING \xe2\x80\x94 the image lacks what the policy lists (%s); starting anyway"
+            (says_gaps g)
+        else begin
+          Util.log_error
+            "the image %s lacks what the policy lists: %s.\n\
+             Rebuild it from this policy:\n  %s\n\
+             or pass --ignore-image-mismatch to start without them."
+            image (says_gaps g) build_hint;
+          exit 1
+        end
+  in
+  (* #33: the image from the policy, here or as a Slurm job. *)
+  let run_build () =
+    let image = image_or_die () in
+    if Filename.is_relative image || String.contains image ':' then
+      bad "apptainer: build writes a SIF: the image must be an absolute path, not %S" image;
+    (* A site flake given as a relative directory is taken from here. *)
+    let abs f =
+      if Filename.is_relative f && not (String.contains f ':') then Filename.concat (Sys.getcwd ()) f
+      else f
+    in
+    let b = a.build in
+    let b = { b with b_flake = Option.map abs b.b_flake } in
+    let work = Image_build.work_dir ~state_dir in
+    let installable =
+      Image_build.installable ?corral_flake:(Sys.getenv_opt "CORRAL_FLAKE")
+        ~version:Build_info.version b
+    in
+    let submit = !mode = `Submit in
+    let slurm =
+      let o k v = Option.to_list (Option.map (fun v -> (k, v)) v) in
+      [ ("job-name", Option.value (!job_name |? a.job_name) ~default:instance ^ "-image") ]
+      @ o "account" (!account |? a.account)
+      @ o "partition" (!partition |? a.partition)
+      @ (match (if submit then Lazy.force exclude else []) with [] -> [] | l -> [ ("exclude", String.concat "," l) ])
+    in
+    let o : Image_build.opts = { image; work; installable; build = b; slurm; submit } in
+    if !mode = `Print then begin
+      print_string (Image_build.script o);
+      print_string "\n# ---- nix-build.sh ----\n";
+      print_string (Image_build.nix_script o);
+      exit 0
+    end;
+    (if not !force then
+       match image_status image with
+       | `Current ->
+           Util.log_info "%s already has every tool the policy lists; --force rebuilds it" image;
+           exit 0
+       | `Gaps g -> Util.log_info "%s lacks %s: building" image (says_gaps g)
+       | `Missing -> Util.log_info "no image at %s yet: building" image
+       | `Unchecked why -> Util.log_info "%s: %s: building" image why);
+    Util.mkdir_p ~perm:0o700 work;
+    Util.write_file ~perm:0o600 (Filename.concat work "policy.json") (policy_json ^ "\n");
+    Util.write_file ~perm:0o700 (Filename.concat work "nix-build.sh") (Image_build.nix_script o);
+    let script = Filename.concat work "build.sh" in
+    Util.write_file ~perm:0o700 script (Image_build.script o);
+    let manifest = Filename.concat work Image_build.manifest_copy in
+    (try Sys.remove manifest with Sys_error _ -> ());
+    Util.log_info "building %s (in %s)" installable work;
+    if submit then begin
+      (* Through the shell, so the options split and quote as they would
+         typed after `sbatch`. *)
+      let cmd =
+        String.concat " "
+          ([ "exec sbatch --parsable" ] @ (if !wait then [ "--wait" ] else [])
+           @ [ !sbatch_opts; Filename.quote script ])
+      in
+      Util.log_info "sbatch %s" (String.trim (!sbatch_opts ^ " " ^ script));
+      match Util.subprocess_capture_stdout ~prog:"sh" ~args:[| "sh"; "-c"; cmd |] () with
+      | Unix.WEXITED 0, out ->
+          let id = List.hd (String.split_on_char ';' (String.trim out)) in
+          let log = Filename.concat work ("build-" ^ id ^ ".log") in
+          if !wait then Util.log_info "job %s finished; log %s" id log
+          else Util.log_info "submitted job %s; log %s" id log
+      | _ ->
+          Util.log_error "sbatch %s failed%s" script
+            (if !wait then " (with --wait, the job itself may have failed: see its log)" else "");
+          exit 1
+    end
+    else if Sys.command ("bash " ^ Filename.quote script) <> 0 then begin
+      Util.log_error "image build failed; the script is %s" script;
+      exit 1
+    end;
+    (* Built here, or waited for: does the new image cover the policy? A
+       site flake that still passes a stale policy = ./policy.json shows up
+       here. *)
+    if (not submit) || !wait then
+      match Util.read_file_opt manifest with
+      | None -> ()
+      | Some m -> (
+          match Apptainer.image_gaps p (Yojson.Safe.from_string m) with
+          | exception Yojson.Json_error _ ->
+              Util.log_warn "could not read the new image's manifest %s" manifest
+          | Error _ -> Util.log_warn "could not read the new image's manifest %s" manifest
+          | Ok ([], []) -> Util.log_info "%s is current with the policy" image
+          | Ok g ->
+              Util.log_error
+                "the new image still lacks %s: does the flake's mkImage take the policy \
+                 from $CORRAL_IMAGE_POLICY_JSON (no `policy = ...`)?"
+                (says_gaps g);
+              exit 1)
+  in
+  if !build then (run_build (); exit 0);
   match !mode with
-  | `Print_policy -> assert false
+  | `Print_policy | `Local -> assert false
   | `Print ->
       let home = Option.value ~default:"" (Sys.getenv_opt "HOME") in
       print_string

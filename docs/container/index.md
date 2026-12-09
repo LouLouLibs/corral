@@ -58,6 +58,64 @@ nix build .#agent-image && gunzip -c result > image.tar
 APPTAINER_TMPDIR=$TMPDIR apptainer build myproject-tools.sif docker-archive://image.tar
 ```
 
+Or let corral do all of it: `corral apptainer build` (below) runs these
+steps from the policy, on the cluster or as a Slurm job.
+
+### Building it with corral
+
+```bash
+corral apptainer --policy envs/vm/apptainer.ncl build            # print the build script
+corral apptainer --policy envs/vm/apptainer.ncl build --local    # run it here
+corral apptainer --policy envs/vm/apptainer.ncl build --submit "--cpus-per-task=8 --mem=32G --time=4:00:00 --tmp=60G"
+                                                                  # sbatch it (--wait to wait)
+```
+
+`build` writes the policy's JSON to `<stateDir>/apptainer/image-build/`,
+runs `nix build --impure` of `mkImage` with `$CORRAL_IMAGE_POLICY_JSON` pointing
+at it, turns the archive into a SIF on node-local disk, starts it once, and
+renames it over `apptainer.image` (a running session keeps the file it has
+open). If the image's manifest already covers the policy, it does nothing;
+`--force` rebuilds anyway (say, after a site overlay changed a package).
+
+`--submit` takes the job's sbatch options as one string, as you would type
+them after `sbatch`; it is required. Its size is left to you and the
+cluster: those options go on sbatch's command line, so they win over the
+job's own `#SBATCH` lines (the job name `<jobName>-image`, the log, and the
+account, partition and exclude of `apptainer.slurm`).
+
+Which flake and which Nix come from `apptainer.build`:
+
+```nickel
+apptainer = {
+  image = "/path/to/myproject-tools.sif",
+  build = {
+    # A flake whose `default` calls mkImage with the site's overlays and
+    # extraTools. "" = corral's own `policyImage` (stock nixpkgs).
+    flake = "/path/to/site-image",
+    # No Nix on the cluster: a writable Apptainer sandbox that has it
+    # (built with `sandbox = false`). "" = nix on PATH.
+    nixSandbox = "/scratch/nix-sandbox",
+    binds = [ "/path/to/a/local/flake/input" ],  # what the sandbox must see
+  },
+},
+```
+
+A site flake for `build` leaves `policy` out of `mkImage`: given no
+`policy`, an impure build takes it from `$CORRAL_IMAGE_POLICY_JSON`.
+
+```nix
+packages.x86_64-linux.default = inputs.corral.mkImage {
+  name = "myproject-tools";
+  extraTools = [ "mint-gh-token" ];
+  extraModules = [ ./my-site-guest.nix ];
+};
+```
+
+A build whose new image still lacks something the policy lists (a flake
+that passes its own `policy = ./policy.json`, say) fails with what is
+missing. A submitted build's log is
+`<stateDir>/apptainer/image-build/build-<jobid>.log`.
+
 The tool list is part of the image, so changing `tools` means a new image.
 Write `policy.json` in the same step as the build, every time, and never by
 hand: a copy kept beside the flake goes stale without telling anyone.
@@ -74,10 +132,12 @@ queued:
 
 ```
 corral: the image /path/to/myproject-tools.sif lacks what the policy lists: tools gawk, util-linux.
-Rebuild it from this policy (mkImage { policy = ...; }, with the JSON from
-`corral apptainer --policy envs/vm/apptainer.ncl --print-policy`), or pass
---ignore-image-mismatch to start without them.
+Rebuild it from this policy:
+  corral apptainer --policy envs/vm/apptainer.ncl build --submit "SBATCH OPTIONS"
+or pass --ignore-image-mismatch to start without them.
 ```
+
+A missing image stops the start the same way.
 
 An image built before the manifest existed gets a warning instead. A
 `docker://` reference is not checked, since reading it would mean pulling

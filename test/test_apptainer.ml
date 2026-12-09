@@ -315,6 +315,93 @@ let test_sessions_listing () =
     (names = [ None; Some "ea"; Some "we" ]);
   ignore (Sys.command ("rm -rf " ^ Filename.quote d))
 
+(* #33: apptainer.build parsed with defaults, round-tripped; the flake
+   reference; the two scripts it renders. *)
+let test_image_build () =
+  let base = Yojson.Safe.from_string (read_file "fixtures/vm-testing.json") in
+  let with_build sec =
+    match base with
+    | `Assoc kvs ->
+        `Assoc (("apptainer", Yojson.Safe.from_string ({|{ "build": |} ^ sec ^ "}"))
+                :: List.remove_assoc "apptainer" kvs)
+    | _ -> failwith "fixture is not an object"
+  in
+  let parse sec = match Policy.of_json (with_build sec) with Ok p -> p | Error e -> failwith e in
+  check "defaults" ((parse "{}").apptainer.build = Policy.default_image_build);
+  let p =
+    parse
+      {|{ "flake": "/site/image", "attr": "", "nixSandbox": "/scratch/nix",
+          "binds": [ "/src/corral", "" ] }|}
+  in
+  let b = p.apptainer.build in
+  check "fields"
+    (b.b_flake = Some "/site/image" && b.b_attr = None && b.b_nix_sandbox = Some "/scratch/nix"
+     && b.b_binds = [ "/src/corral" ]);
+  check "round-trip"
+    (match Policy.of_json (Policy.to_json p) with Ok p' -> p'.apptainer = p.apptainer | Error _ -> false);
+  let rejects sec = match Policy.of_json (with_build sec) with Ok _ -> false | Error _ -> true in
+  check "relative sandbox rejected" (rejects {|{ "nixSandbox": "nix" }|});
+  check "relative bind rejected" (rejects {|{ "binds": [ "rel" ] }|});
+  (* The flake reference. *)
+  let d = Policy.default_image_build in
+  let inst ?corral_flake b = Image_build.installable ?corral_flake ~version:"1.2.3" b in
+  check "default: the release" (inst d = "github:LouLouLibs/corral/v1.2.3#policyImage");
+  check "CORRAL_FLAKE dir" (inst ~corral_flake:"/nonexistent/corral" d = "path:/nonexistent/corral#policyImage");
+  check "CORRAL_FLAKE ref" (inst ~corral_flake:"github:me/corral" d = "github:me/corral#policyImage");
+  check "site dir"
+    (inst { d with b_flake = Some "/nonexistent/site" } = "path:/nonexistent/site#default");
+  check "site ref and attr"
+    (inst { d with b_flake = Some "github:me/site"; b_attr = Some "img" } = "github:me/site#img");
+  let git = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "ib-git-%d" (Unix.getpid ())) in
+  Unix.mkdir git 0o700;
+  Unix.mkdir (Filename.concat git ".git") 0o700;
+  check "git checkout as is" (inst { d with b_flake = Some git } = git ^ "#default");
+  Unix.rmdir (Filename.concat git ".git");
+  Unix.rmdir git;
+  (* The scripts. *)
+  let o ?(submit = false) ?sandbox () : Image_build.opts =
+    { image = "/images/tools.sif"; work = "/state/myproject/apptainer/image-build";
+      installable = "path:/site/image#default";
+      build = { b with b_nix_sandbox = sandbox };
+      slurm = [ ("job-name", "corral-myhost-image"); ("account", "acct") ]; submit }
+  in
+  let here = Image_build.script (o ()) in
+  bash_n "build.sh" here;
+  check "no header here" (not (contains "#SBATCH" here));
+  check "renamed over the image"
+    (contains "cp \"$LOCAL/image.sif\" \"$IMAGE.new.$$\"" here
+     && index_of "cp \"$LOCAL/image.sif\"" here < index_of "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"" here);
+  check "nix on PATH" (contains "bash \"$W/nix-build.sh\" \"$LOCAL\" \"$JOBS\"" here);
+  let job = Image_build.script (o ~submit:true ~sandbox:"/scratch/nix" ()) in
+  bash_n "build.sh (submit)" job;
+  check "header"
+    (contains "#SBATCH --job-name=corral-myhost-image\n#SBATCH --account=acct\n" job
+     && not (contains "--cpus-per-task" job) && not (contains "--mem" job)
+     && contains "#SBATCH --output=/state/myproject/apptainer/image-build/build-%j.log\n" job);
+  check "sandbox binds: work, flake dir, extra"
+    (contains
+       "--bind \"$LOCAL\" --bind '/state/myproject/apptainer/image-build' --bind '/site/image' --bind '/src/corral' \\\n  \"$SB\" bash"
+       job);
+  check "mount points made in the sandbox"
+    (contains "SB='/scratch/nix'\n" job
+     && contains "for d in \"$LOCAL\" '/state/myproject/apptainer/image-build' '/site/image' '/src/corral'; do mkdir -p \"$SB$d\"; done" job
+     && index_of "mkdir -p \"$SB$d\"" job < index_of "apptainer exec --writable" job);
+  check "sandbox binds deduplicated"
+    (Image_build.sandbox_binds
+       { (o ()) with build = { b with b_binds = [ "/site/image" ] } }
+     = [ "/state/myproject/apptainer/image-build"; "/site/image" ]);
+  let nix = Image_build.nix_script (o ()) in
+  bash_n "nix-build.sh" nix;
+  check "policy from the work dir"
+    (contains "export CORRAL_IMAGE_POLICY_JSON='/state/myproject/apptainer/image-build/policy.json'\n" nix
+     && contains "nix build --impure" nix);
+  check "no retry without the sandbox" (contains "seq 1)" nix && not (contains "homeless" nix));
+  let nix_sb = Image_build.nix_script (o ~sandbox:"/scratch/nix" ()) in
+  bash_n "nix-build.sh (sandbox)" nix_sb;
+  check "sandbox settings and retry"
+    (contains "sandbox = false" nix_sb && contains "rm -rf /homeless-shelter" nix_sb
+     && contains "seq 40)" nix_sb)
+
 let cases =
   [ "image-manifest", test_image_manifest;
     "session", test_session;
@@ -329,7 +416,8 @@ let cases =
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;
-    "policy-section", test_policy_section ]
+    "policy-section", test_policy_section;
+    "image-build", test_image_build ]
 
 let () =
   let failed = ref 0 in
