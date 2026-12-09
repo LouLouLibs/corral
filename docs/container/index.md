@@ -122,6 +122,63 @@ hand: a copy kept beside the flake goes stale without telling anyone.
 (`mkImage { tools = [ ... ]; rPackages = [ ... ]; }` without a policy still
 works, for an image that is not tied to one.)
 
+### Keeping built images: the manifest and the store
+
+Each build leaves a **build manifest** beside the SIF, `<image>.json`.
+It records what is in the image and where it came from:
+
+- the image's own manifest: tool names, and for each the Nix package,
+  version and store path (`versions`, `rVersions`);
+- `sif`: the SIF's sha256 and size;
+- `built`: UTC time, `local` or `submit`, the Slurm job, the architecture;
+- `source`: the installable, the flake's revision (or dirty revision),
+  narHash and every locked input, the policy's sha256, and corral's
+  version and revision.
+
+With `apptainer.store`, the build also uploads the SIF and its manifest to
+S3. Every build is kept, and the SIF on disk becomes only a copy:
+
+```nickel
+apptainer = {
+  image = "/scratch/images/myproject-tools.sif",   # the copy sessions run from
+  store = {
+    url = "s3://bucket/APPTAINER-IMAGES",          # builds go under <url>/myproject-tools/
+    endpoint = "https://s3.example.edu",           # an S3-compatible store; "" = AWS
+    credentialsFile = "/home/me/.config/aws/credentials",   # "" = the AWS CLI's lookup
+    # id = "20261209T094609Z-5201783d2415",        # pin a build; "" = the newest
+  },
+},
+```
+
+Under `<url>/<name>/` (`name` is `store.name`, else the SIF's file name
+without `.sif`), each build is `<id>.sif` and `<id>.json`. `latest.json` is
+a copy of the newest manifest. An id is the build's UTC time and the start
+of the SIF's sha256, and no build is ever overwritten.
+
+```bash
+corral apptainer --policy envs/vm/apptainer.ncl images        # the store's builds
+corral apptainer --policy envs/vm/apptainer.ncl images ID     # one build's manifest
+corral apptainer --policy envs/vm/apptainer.ncl pull [ID]     # fetch a build over the image
+corral apptainer --policy envs/vm/apptainer.ncl push          # record and upload the image here
+```
+
+Before `--submit` and `--attach-to`, corral reads `latest.json` (or the
+pinned `id`). If the image on disk is missing, or is a different build, it
+downloads that build next to the image, checks its sha256 and renames it
+into place. A scratch purge therefore costs one download instead of a
+rebuild. When the store cannot be read, the session starts from the image
+on disk, with a warning. To roll back, pin `store.id`, or run `pull ID` as
+a one-off.
+
+The transfers go through the `aws` CLI. For an endpoint other than AWS,
+corral asks it to send checksums only where required, since Ceph and MinIO
+reject the newer defaults. Credentials stay in the credentials file and
+are never written into the policy.
+
+`push` is also how an existing image gets into the store. If the image was
+not made by the last build in this state directory, its manifest lists its
+tools but cannot say how it was built.
+
 ### The image checks itself against the policy
 
 The image carries `/etc/corral-image.json`, the tool names and R

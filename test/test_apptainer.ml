@@ -359,11 +359,11 @@ let test_image_build () =
   Unix.rmdir (Filename.concat git ".git");
   Unix.rmdir git;
   (* The scripts. *)
-  let o ?(submit = false) ?sandbox () : Image_build.opts =
+  let o ?(submit = false) ?sandbox ?after () : Image_build.opts =
     { image = "/images/tools.sif"; work = "/state/myproject/apptainer/image-build";
       installable = "path:/site/image#default";
       build = { b with b_nix_sandbox = sandbox };
-      slurm = [ ("job-name", "corral-myhost-image"); ("account", "acct") ]; submit }
+      slurm = [ ("job-name", "corral-myhost-image"); ("account", "acct") ]; submit; after }
   in
   let here = Image_build.script (o ()) in
   bash_n "build.sh" here;
@@ -372,6 +372,16 @@ let test_image_build () =
     (contains "cp \"$LOCAL/image.sif\" \"$IMAGE.new.$$\"" here
      && index_of "cp \"$LOCAL/image.sif\"" here < index_of "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"" here);
   check "nix on PATH" (contains "bash \"$W/nix-build.sh\" \"$LOCAL\" \"$JOBS\"" here);
+  check "build info: mode, sha256 of the SIF, written before the install"
+    (contains "\"mode\":\"local\"" here
+     && contains "\"$(sum \"$LOCAL/image.sif\")\" > \"$W/build-info.json\"" here
+     && index_of "build-info.json" here < index_of "mv -f \"$IMAGE.new.$$\"" here);
+  check "no after step without one" (not (contains "record the build manifest" here));
+  let pushed = Image_build.script (o ~after:"/bin/corral apptainer push" ()) in
+  bash_n "build.sh (after)" pushed;
+  check "after step once the SIF is in place"
+    (contains "/bin/corral apptainer push\n" pushed
+     && index_of "mv -f \"$IMAGE.new.$$\"" pushed < index_of "/bin/corral apptainer push" pushed);
   let job = Image_build.script (o ~submit:true ~sandbox:"/scratch/nix" ()) in
   bash_n "build.sh (submit)" job;
   check "header"
@@ -395,12 +405,109 @@ let test_image_build () =
   check "policy from the work dir"
     (contains "export CORRAL_IMAGE_POLICY_JSON='/state/myproject/apptainer/image-build/policy.json'\n" nix
      && contains "nix build --impure" nix);
+  check "flake metadata kept"
+    (contains "nix flake metadata --json 'path:/site/image' > \"$LOCAL/flake-metadata.json\"" nix);
   check "no retry without the sandbox" (contains "seq 1)" nix && not (contains "homeless" nix));
   let nix_sb = Image_build.nix_script (o ~sandbox:"/scratch/nix" ()) in
   bash_n "nix-build.sh (sandbox)" nix_sb;
   check "sandbox settings and retry"
     (contains "sandbox = false" nix_sb && contains "rm -rf /homeless-shelter" nix_sb
      && contains "seq 40)" nix_sb)
+
+(* #35: apptainer.store parsed and round-tripped; keys, ids, the aws
+   command, the build manifest. *)
+let test_image_store () =
+  let base = Yojson.Safe.from_string (read_file "fixtures/vm-testing.json") in
+  let with_store sec =
+    match base with
+    | `Assoc kvs ->
+        `Assoc (("apptainer", Yojson.Safe.from_string ({|{ "store": |} ^ sec ^ "}"))
+                :: List.remove_assoc "apptainer" kvs)
+    | _ -> failwith "fixture is not an object"
+  in
+  let parse sec = match Policy.of_json (with_store sec) with Ok p -> p | Error e -> failwith e in
+  check "store: none by default" ((parse "{}").apptainer.store = Policy.no_image_store);
+  let p =
+    parse
+      {|{ "url": "s3://bucket/IMAGES/", "endpoint": "https://s3.example.edu", "name": "",
+          "id": "", "credentialsFile": "/home/me/.config/aws/credentials" }|}
+  in
+  let s = p.apptainer.store in
+  check "store fields"
+    (s.s_url = Some "s3://bucket/IMAGES/" && s.s_endpoint = Some "https://s3.example.edu"
+     && s.s_name = None && s.s_id = None && s.s_credentials = Some "/home/me/.config/aws/credentials");
+  check "store round-trip"
+    (match Policy.of_json (Policy.to_json p) with Ok p' -> p'.apptainer = p.apptainer | Error _ -> false);
+  let rejects sec = match Policy.of_json (with_store sec) with Ok _ -> false | Error _ -> true in
+  check "store: not s3 rejected" (rejects {|{ "url": "/data/images" }|});
+  check "store: relative credentials rejected" (rejects {|{ "url": "s3://b", "credentialsFile": "c" }|});
+  check "store: name with a slash rejected" (rejects {|{ "url": "s3://b", "name": "a/b" }|});
+  let image = "/scratch/images/tools.sif" in
+  check "keys under <url>/<sif name>"
+    (Image_store.dir s ~image = "s3://bucket/IMAGES/tools"
+     && Image_store.sif_key s ~image "X" = "s3://bucket/IMAGES/tools/X.sif"
+     && Image_store.json_key s ~image "X" = "s3://bucket/IMAGES/tools/X.json"
+     && Image_store.latest_key s ~image = "s3://bucket/IMAGES/tools/latest.json");
+  check "store.name wins"
+    (Image_store.dir { s with s_name = Some "pt" } ~image = "s3://bucket/IMAGES/pt");
+  check "sidecar" (Image_store.sidecar image = "/scratch/images/tools.sif.json");
+  let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" in
+  let id = Image_store.make_id ~time:1765283400. ~sha256:sha in
+  check "id: UTC time and sha" (id = "20251209T123000Z-0123456789ab");
+  check "ids" (Image_store.is_id id && not (Image_store.is_id "a/b") && not (Image_store.is_id "latest")
+               && not (Image_store.is_id ""));
+  check "aws argv"
+    (Image_store.aws_argv s [ "s3"; "ls"; "x" ]
+     = [| "aws"; "--endpoint-url"; "https://s3.example.edu"; "s3"; "ls"; "x" |]
+     && Image_store.aws_argv { s with s_endpoint = None } [ "s3"; "cp"; "a"; "b" ]
+        = [| "aws"; "s3"; "cp"; "--only-show-errors"; "a"; "b" |]);
+  let env = Array.to_list (Image_store.aws_env s) in
+  check "aws env: credentials file, checksums when required"
+    (List.mem "AWS_SHARED_CREDENTIALS_FILE=/home/me/.config/aws/credentials" env
+     && List.mem "AWS_REQUEST_CHECKSUM_CALCULATION=when_required" env);
+  let image_manifest =
+    Yojson.Safe.from_string
+      {|{ "name": "tools", "tools": ["git"], "rPackages": [],
+          "versions": [ { "name": "git", "pname": "git", "version": "2.50.0", "path": "/nix/store/x-git" } ] }|}
+  in
+  let build_info =
+    Yojson.Safe.from_string
+      ({|{ "time": "2025-12-09T12:30:00Z", "mode": "submit", "slurmJob": "42", "arch": "x86_64",
+           "installable": "path:/site#default", "policySha256": "ab", "sha256": "|} ^ sha ^ {|" }|})
+  in
+  let flake_metadata =
+    Yojson.Safe.from_string
+      {|{ "originalUrl": "path:/site", "revision": "feedbeef", "locked": { "narHash": "sha256-N" },
+          "locks": { "nodes": { "root": { "inputs": {} },
+                                "corral": { "locked": { "type": "github", "owner": "o", "repo": "corral",
+                                                        "rev": "453e", "narHash": "sha256-C" } } } } }|}
+  in
+  let m =
+    Image_store.manifest ~id ~image_manifest ~sha256:sha ~size:7 ~corral:("1.2.3", "abc")
+      ~build_info ~flake_metadata ()
+  in
+  let open Yojson.Safe.Util in
+  check "manifest: id, sif"
+    (Image_store.id_of m = Some id && Image_store.sha256_of m = Some sha && Image_store.size_of m = Some 7);
+  check "manifest: the image's own fields kept"
+    (m |> member "versions" |> index 0 |> member "version" = `String "2.50.0"
+     && m |> member "tools" = `List [ `String "git" ]);
+  check "manifest: built"
+    (m |> member "built" |> member "slurmJob" = `String "42"
+     && m |> member "built" |> member "sha256" = `Null);
+  let src = m |> member "source" in
+  check "manifest: source"
+    (src |> member "installable" = `String "path:/site#default"
+     && src |> member "policySha256" = `String "ab"
+     && src |> member "flake" |> member "revision" = `String "feedbeef"
+     && src |> member "flake" |> member "narHash" = `String "sha256-N"
+     && src |> member "flake" |> member "inputs" |> member "corral" |> member "rev" = `String "453e"
+     && src |> member "flake" |> member "inputs" |> member "root" = `Null
+     && src |> member "corral" |> member "version" = `String "1.2.3");
+  let bare = Image_store.manifest ~id ~image_manifest ~sha256:sha ~size:7 ~corral:("1.2.3", "abc") () in
+  check "manifest without the build's info"
+    (bare |> member "built" = `Null && bare |> member "source" |> member "flake" = `Null);
+  check "summary line" (contains id (Image_store.summary m) && contains "feedbeef" (Image_store.summary m))
 
 let cases =
   [ "image-manifest", test_image_manifest;
@@ -417,7 +524,8 @@ let cases =
     "init", test_init;
     "host-configs", test_host_configs;
     "policy-section", test_policy_section;
-    "image-build", test_image_build ]
+    "image-build", test_image_build;
+    "image-store", test_image_store ]
 
 let () =
   let failed = ref 0 in

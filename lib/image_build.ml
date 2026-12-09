@@ -7,11 +7,14 @@ type opts = {
   build : Policy.image_build;
   slurm : (string * string) list;
   submit : bool;
+  after : string option;
 }
 
 let q = Filename.quote
 let work_dir ~state_dir = Filename.concat state_dir "apptainer/image-build"
 let manifest_copy = "image-manifest.json"
+let build_info = "build-info.json"
+let flake_metadata = "flake-metadata.json"
 
 let starts_with ~prefix s =
   String.length s >= String.length prefix
@@ -34,12 +37,14 @@ let installable ?corral_flake ~version (b : Policy.image_build) =
       in
       f ^ "#" ^ Option.value b.b_attr ~default:"policyImage"
 
+let flake_ref installable =
+  match String.index_opt installable '#' with
+  | Some i -> String.sub installable 0 i
+  | None -> installable
+
 (* The local directory of a flake reference, if it has one. *)
 let flake_dir installable =
-  let r = match String.index_opt installable '#' with
-    | Some i -> String.sub installable 0 i
-    | None -> installable
-  in
+  let r = flake_ref installable in
   let r =
     if starts_with ~prefix:"path:" r then String.sub r 5 (String.length r - 5) else r
   in
@@ -82,6 +87,8 @@ let nix_script o =
   if sandboxed o then p "  rm -rf /homeless-shelter\n";
   p "  if nix build --impure -L --keep-going %s -o \"$LOCAL/result\" > \"$LOG\" 2>&1; then\n"
     (q o.installable);
+  p "    nix flake metadata --json %s > \"$LOCAL/%s\" 2>/dev/null || rm -f \"$LOCAL/%s\"\n"
+    (q (flake_ref o.installable)) flake_metadata flake_metadata;
   p "    cp -L \"$LOCAL/result\" \"$LOCAL/image.tar.gz\" && rm -f \"$LOCAL/result\" && exit 0\n";
   p "    echo \"could not copy the image out of the store\"; exit 1\n";
   p "  fi\n";
@@ -135,6 +142,15 @@ let script o =
   p "step 'start the new image and read its manifest'\n";
   p "apptainer exec --cleanenv --containall \"$LOCAL/image.sif\" cat %s > \"$W/%s\"\n"
     Apptainer.manifest_path manifest_copy;
+  (* What only the build knows, for the build manifest (#35); tied to
+     this SIF by its sha256. *)
+  p "sum() { sha256sum \"$1\" | cut -d' ' -f1; }\n";
+  p "printf '{\"time\":\"%%s\",\"mode\":\"%s\",\"slurmJob\":\"%%s\",\"arch\":\"%%s\",\"installable\":%%s,\"policySha256\":\"%%s\",\"sha256\":\"%%s\"}\\n' \\\n"
+    (if o.submit then "submit" else "local");
+  p "  \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" \"${SLURM_JOB_ID:-}\" \"$(uname -m)\" %s \"$(sum \"$W/policy.json\")\" \"$(sum \"$LOCAL/image.sif\")\" > \"$W/%s\"\n"
+    (q (Yojson.Safe.to_string (`String o.installable))) build_info;
+  p "if [ -s \"$LOCAL/%s\" ]; then cp \"$LOCAL/%s\" \"$W/%s\"; else rm -f \"$W/%s\"; fi\n"
+    flake_metadata flake_metadata flake_metadata flake_metadata;
   (* Copy beside the image, then rename: a running session keeps the old
      file open, where overwriting it in place would pull it from under it. *)
   p "step \"install $IMAGE\"\n";
@@ -142,5 +158,10 @@ let script o =
   p "cp \"$LOCAL/image.sif\" \"$IMAGE.new.$$\"\n";
   p "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"\n";
   p "ls -la \"$IMAGE\"\n";
+  Option.iter
+    (fun cmd ->
+      p "step 'record the build manifest (and upload to the store)'\n";
+      p "%s\n" cmd)
+    o.after;
   p "step done\n";
   Buffer.contents b

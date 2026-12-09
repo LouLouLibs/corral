@@ -22,6 +22,10 @@ type opts = {
       (** Extra [#SBATCH] options for [--submit] (account, partition,
           exclude, job-name), in order; [[]] = run here. *)
   submit : bool;  (** Render the [#SBATCH] header. *)
+  after : string option;
+      (** A command run once the SIF is in place: [corral apptainer
+          push], which writes the build manifest beside it and uploads
+          both to the store. *)
 }
 
 val work_dir : state_dir:string -> string
@@ -54,3 +58,15 @@ val script : opts -> string
 
 val manifest_copy : string
 (** Where [build.sh] leaves the new image's manifest, under [work]. *)
+
+val build_info : string
+(** Under [work]: what [build.sh] knows of the build (time, mode, Slurm
+    job, architecture, installable, policy sha256) and the new SIF's
+    sha256, which ties it to that SIF. *)
+
+val flake_metadata : string
+(** Under [work]: [nix flake metadata --json] of the flake built from,
+    when Nix could give it. *)
+
+val flake_ref : string -> string
+(** The flake part of [flake#attr]. *)

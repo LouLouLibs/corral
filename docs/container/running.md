@@ -34,6 +34,10 @@ scancel <jobid>                                                          # stop 
 - **`build`** makes the image from the policy, here (`--local`) or as a
   Slurm job (`--submit "SBATCH OPTIONS"`); see
   [building it with corral](index.md#building-it-with-corral).
+- **With `apptainer.store`**, a start first fetches the build the store
+  names if the image on disk is missing or a different build. `images`,
+  `pull` and `push` manage the store; see
+  [keeping built images](index.md#keeping-built-images-the-manifest-and-the-store).
 
 Run one session per policy at a time: a second `--submit` shares the first
 one's state dir and instance name. Wait until `squeue` no longer lists the

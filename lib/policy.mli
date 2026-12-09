@@ -131,6 +131,23 @@ type image_build = {
 
 val default_image_build : image_build
 
+(** Where [corral apptainer] keeps built images ([apptainer.store], #35):
+    [s_url] an [s3://bucket/prefix] ([None] = no store); [s_endpoint] an
+    S3-compatible endpoint; [s_name] the image's directory under the
+    prefix ([None] = the SIF's file name without [.sif]); [s_id] a build
+    to pin ([None] = the newest); [s_credentials] an AWS shared
+    credentials file ([None] = the AWS CLI's own lookup). See
+    {!Image_store}. *)
+type image_store = {
+  s_url : string option;
+  s_endpoint : string option;
+  s_name : string option;
+  s_id : string option;
+  s_credentials : string option;
+}
+
+val no_image_store : image_store
+
 (** Site settings for the Apptainer backend ([corral apptainer]);
     the microVM launcher ignores them. Command-line flags override each
     of them; [site_env] is exported after the policy's [env], and
@@ -151,6 +168,7 @@ type apptainer = {
   binds : apptainer_bind list;
   site_env : (string * string) list;
   build : image_build;
+  store : image_store;
 }
 
 val no_apptainer : apptainer
