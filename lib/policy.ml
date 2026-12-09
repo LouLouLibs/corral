@@ -70,6 +70,21 @@ type apptainer_bind = {
   optional : bool;
 }
 
+type image_build = {
+  b_flake : string option;
+  b_attr : string option;
+  b_nix_sandbox : string option;
+  b_binds : string list;
+  b_cpus : int;
+  b_mem : string;
+  b_time : string;
+  b_tmp : string option;
+}
+
+let default_image_build =
+  { b_flake = None; b_attr = None; b_nix_sandbox = None; b_binds = [];
+    b_cpus = 8; b_mem = "32G"; b_time = "04:00:00"; b_tmp = None }
+
 type apptainer = {
   image : string option;
   account : string option;
@@ -81,11 +96,13 @@ type apptainer = {
   job_name : string option;
   binds : apptainer_bind list;
   site_env : (string * string) list;
+  build : image_build;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
-    exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [] }
+    exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [];
+    build = default_image_build }
 
 type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
 type docker_user = User_auto | User_host | User_root
@@ -427,6 +444,34 @@ let parse_apptainer_bind ?(section = "apptainer") j =
   { src; dst; ro = in_field_or "readOnly" false must_bool j;
     optional = in_field_or "optional" false must_bool j }
 
+let parse_image_build j =
+  let d = default_image_build in
+  let str k = opt_str (in_field_or k "" must_string j) in
+  let slurm k default f = in_field_or "slurm" default (fun s -> in_field_or k default f s) j in
+  let abs what x =
+    if String.length x = 0 || x.[0] <> '/' then
+      fail "apptainer.build.%s: must be an absolute path, got %S" what x
+  in
+  let nix_sandbox = str "nixSandbox" in
+  Option.iter (abs "nixSandbox") nix_sandbox;
+  let binds = List.filter (( <> ) "") (in_field_or "binds" [] string_list j) in
+  List.iter (abs "binds") binds;
+  let cpus = slurm "cpus" d.b_cpus must_int in
+  if cpus < 1 then fail "apptainer.build.slurm.cpus: must be at least 1, got %d" cpus;
+  let nonempty k default =
+    match slurm k default must_string with "" -> default | v -> v
+  in
+  {
+    b_flake = str "flake";
+    b_attr = str "attr";
+    b_nix_sandbox = nix_sandbox;
+    b_binds = binds;
+    b_cpus = cpus;
+    b_mem = nonempty "mem" d.b_mem;
+    b_time = nonempty "time" d.b_time;
+    b_tmp = opt_str (slurm "tmp" "" must_string);
+  }
+
 let parse_apptainer j =
   let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
   {
@@ -442,6 +487,7 @@ let parse_apptainer j =
     job_name = slurm "jobName";
     binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
+    build = in_field_or "build" default_image_build parse_image_build j;
   }
 
 let parse_docker j =
@@ -784,6 +830,15 @@ let json_of_apptainer (a : apptainer) =
                  "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
            a.binds);
       "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
+      "build",
+      (let b = a.build in
+       `Assoc
+         [ "flake", s b.b_flake; "attr", s b.b_attr; "nixSandbox", s b.b_nix_sandbox;
+           "binds", json_of_string_list b.b_binds;
+           "slurm",
+           `Assoc
+             [ "cpus", `Int b.b_cpus; "mem", `String b.b_mem; "time", `String b.b_time;
+               "tmp", s b.b_tmp ] ]);
     ]
 
 let json_of_docker (d : docker) =

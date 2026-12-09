@@ -18,12 +18,17 @@
 # `tools` and `rPackages` add to it (or are the whole list without a
 # policy); `extraTools` names what the site needs beyond the policy.
 #
+# Without `policy`, an impure build (`nix build --impure`) takes it from
+# $CORRAL_IMAGE_POLICY_JSON: that is how `corral apptainer build` hands it in
+# (#33). A pure build sees "" there, so nothing changes for it.
+#
 # The image carries /etc/corral-image.json, the names it was built
 # from; the launcher compares it with the policy before each start.
 { lib, mkGuest, corralPkg }:
+let policyFromEnv = builtins.getEnv "CORRAL_IMAGE_POLICY_JSON"; in
 { name ? "corral-tools"
 , tag ? "latest"
-, policy ? null
+, policy ? (if policyFromEnv == "" then null else /. + policyFromEnv)
 , tools ? [ ]
 , extraTools ? [ ]
 , rPackages ? [ ]

@@ -113,6 +113,28 @@ type apptainer_bind = {
   optional : bool;
 }
 
+(** How [corral apptainer build] makes the image ([apptainer.build]).
+    [b_flake] [None] = corral's own flake ([$CORRAL_FLAKE], else this
+    release on GitHub) and its [policyImage]; a site flake supplies its
+    overlays and [extraTools] through [mkImage]. [b_attr] [None] =
+    [policyImage] for corral's flake, [default] for a site's.
+    [b_nix_sandbox]: a writable Apptainer sandbox that has Nix, for a host
+    without it; [None] = [nix] on [PATH]. [b_binds]: host paths the
+    sandbox must see (flake inputs given as local paths). The rest sizes
+    the Slurm job of [build --submit]. *)
+type image_build = {
+  b_flake : string option;
+  b_attr : string option;
+  b_nix_sandbox : string option;
+  b_binds : string list;
+  b_cpus : int;
+  b_mem : string;
+  b_time : string;
+  b_tmp : string option;  (** [sbatch --tmp] *)
+}
+
+val default_image_build : image_build
+
 (** Site settings for the Apptainer backend ([corral apptainer]);
     the microVM launcher ignores them. Command-line flags override each
     of them; [site_env] is exported after the policy's [env], and
@@ -132,6 +154,7 @@ type apptainer = {
       (** [sbatch --job-name]; [None] = [corral-<guest.hostname>]. *)
   binds : apptainer_bind list;
   site_env : (string * string) list;
+  build : image_build;
 }
 
 val no_apptainer : apptainer

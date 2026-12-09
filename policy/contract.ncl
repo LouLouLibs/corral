@@ -340,6 +340,33 @@
       # before --env. For values only this host needs, e.g. a Julia depot
       # it provides after /work/.julia.
       env | { _ : String } | default = {},
+      # How `corral apptainer build` makes `image` from this policy: Nix
+      # builds mkImage (the policy's JSON in $CORRAL_IMAGE_POLICY_JSON), Apptainer
+      # turns the archive into a SIF, which replaces `image`.
+      build | {
+        # A flake whose `attr` calls mkImage (a site's overlays and
+        # extraTools): a directory, or any flake reference. "" = corral's
+        # own flake ($CORRAL_FLAKE, else this release on GitHub).
+        flake | String | default = "",
+        # "" = "policyImage" for corral's flake, "default" for a site's.
+        attr | String | default = "",
+        # A writable Apptainer sandbox with Nix in it, for hosts without
+        # Nix (built with `sandbox = false`). "" = nix on PATH.
+        nixSandbox | String | default = "",
+        # Host paths the Nix sandbox must see besides the flake: inputs
+        # given as local paths.
+        binds | Array String | default = [],
+        # The build job of `build --submit`; account, partition and
+        # exclude come from apptainer.slurm.
+        slurm | {
+          cpus | Number | default = 8,
+          mem | String | default = "32G",
+          time | String | default = "04:00:00",
+          # sbatch --tmp: node-local disk for the archive and the SIF,
+          # about three times the image. "" = not requested.
+          tmp | String | default = "",
+        } | default = {},
+      } | default = {},
     } | default = {},
 
     # Site settings for `corral docker` (the same cage as a Docker or
