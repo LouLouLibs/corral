@@ -651,8 +651,10 @@ image lacks stops the start, with what to rebuild. --ignore-image-mismatch
 starts anyway; `build` makes a new one.
 
 --submit and --attach-to wait for the session to be ready, then open its
-shell; leaving that shell leaves the session running. With --detach (or
-when stdin is not a terminal) they return at once instead.
+shell; leaving that shell leaves the session running, and prints how to
+get back in and how to stop it (scancel JOBID; for --attach-to, only the
+session's step). `shell` prints the same note. With --detach (or when
+stdin is not a terminal) they return at once instead.
 
 The policy's `apptainer` section carries what only this host needs:
 image, slurm account/partition/time/gpu/exclude, extra binds (optional ones are
@@ -1072,9 +1074,32 @@ let do_apptainer args =
     | Some h when h <> "" -> h
     | _ ->
         let abs f = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f in
+        (* Quoted only where the shell needs it. *)
+        let shq w =
+          if w <> ""
+             && String.for_all
+                  (fun c ->
+                    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || String.contains "/._-+=:,@%" c)
+                  w
+          then w
+          else Filename.quote w
+        in
+        (* `corral` when that is this binary on PATH. *)
+        let self =
+          let me = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name in
+          let on_path =
+            List.exists
+              (fun d ->
+                d <> ""
+                && (try Unix.realpath (Filename.concat d "corral") = me with _ -> false))
+              (String.split_on_char ':' (Option.value (Sys.getenv_opt "PATH") ~default:""))
+          in
+          if on_path then "corral" else Sys.executable_name
+        in
         String.concat " "
-          (List.map Filename.quote
-             ([ Sys.executable_name; "apptainer"; "--policy"; abs path ]
+          (List.map shq
+             ([ self; "apptainer"; "--policy"; abs path ]
               @ (if project = policy_project then [] else [ "--project"; project ])
               @ (match !session with Some n -> [ "--session"; n ] | None -> [])
               @ [ "shell" ]))
@@ -1098,7 +1123,57 @@ let do_apptainer args =
       if id = "none" then inner
       else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
     in
-    Unix.execvp (List.hd argv) (Array.of_list argv)
+    (* Spawned, not exec'd, as for a VM: once the shell returns, say how
+       to get back in and how to end the session. Its exit code is passed
+       through. *)
+    let rc =
+      match Unix.create_process (List.hd argv) (Array.of_list argv) Unix.stdin Unix.stdout Unix.stderr with
+      | exception Unix.Unix_error _ -> Util.log_error "cannot run %s" (List.hd argv); exit 127
+      | pid ->
+          let prev_int = Sys.signal Sys.sigint Sys.Signal_ignore in
+          let prev_quit = Sys.signal Sys.sigquit Sys.Signal_ignore in
+          let rec wait () =
+            match Unix.waitpid [] pid with
+            | _, Unix.WEXITED rc -> rc
+            | _, (Unix.WSIGNALED _ | Unix.WSTOPPED _) -> 255
+            | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+          in
+          Fun.protect
+            ~finally:(fun () ->
+              Sys.set_signal Sys.sigint prev_int;
+              Sys.set_signal Sys.sigquit prev_quit)
+            wait
+    in
+    let read f = Option.map String.trim (Util.read_file_opt (s ^ "/" ^ f)) in
+    let running =
+      id = "none"
+      ||
+      match
+        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"squeue"
+          ~args:[| "squeue"; "-h"; "-j"; id; "-o"; "%T" |] ()
+      with
+      | Unix.WEXITED 0, out -> String.trim out <> ""
+      | _ -> true (* squeue unreachable: assume it is still there *)
+    in
+    if not running then Util.log_info "job %s has ended" id
+    else begin
+      let node = match read "job.node" with Some n when n <> "" -> " on " ^ n | _ -> "" in
+      Util.log_info "left the session running (%s%s)"
+        (if id = "none" then "instance " ^ instance else "job " ^ id) node;
+      Util.log_info "  back in: %s" shell_hint;
+      (* A session started with --attach-to runs as one step of someone
+         else's allocation: scancel of the job would end all of it. *)
+      let stop =
+        if id = "none" then Printf.sprintf "apptainer instance stop %s" instance
+        else if Sys.file_exists (s ^ "/attached") then
+          match read "job.step" with
+          | Some st when st <> "" -> Printf.sprintf "scancel %s.%s   (its step: scancel %s would end the whole allocation)" id st id
+          | _ -> Printf.sprintf "srun --overlap --jobid %s apptainer instance stop %s" id instance
+        else Printf.sprintf "scancel %s" id
+      in
+      Util.log_info "  stop:    %s" stop
+    end;
+    exit rc
   in
   (* What `corral ls` reads to list this session without the policy. *)
   let register_cage () =
@@ -1530,7 +1605,7 @@ let do_apptainer args =
            (* Now, not when the job starts: `sessions` and `shell` know a
               queued session; the job writes the same id when it runs. *)
            Util.write_file ~perm:0o600 (s ^ "/job.id") (id ^ "\n");
-           (try Sys.remove (s ^ "/job.node") with Sys_error _ -> ());
+           List.iter (fun f -> try Sys.remove (s ^ "/" ^ f) with Sys_error _ -> ()) [ "job.node"; "job.step"; "attached" ];
            Util.log_info "submitted job %s (%s)%s" id job
              (if interactive then "" else "; when it runs:");
            then_shell id
@@ -1540,6 +1615,10 @@ let do_apptainer args =
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       register_cage ();
       let log = s ^ "/attach.log" in
+      (* So the note after its shell does not say `scancel JOBID`: the
+         allocation is not this session's own. *)
+      Util.write_file ~perm:0o600 (s ^ "/attached") (jobid ^ "\n");
+      (try Sys.remove (s ^ "/job.step") with Sys_error _ -> ());
       (* Detached step: it holds the instance for as long as the
          allocation lives, independent of this terminal. *)
       let cmd =
