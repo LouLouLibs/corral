@@ -331,20 +331,17 @@ let test_image_build () =
   let p =
     parse
       {|{ "flake": "/site/image", "attr": "", "nixSandbox": "/scratch/nix",
-          "binds": [ "/src/corral", "" ],
-          "slurm": { "cpus": 4, "mem": "", "time": "01:00:00", "tmp": "20G" } }|}
+          "binds": [ "/src/corral", "" ] }|}
   in
   let b = p.apptainer.build in
   check "fields"
     (b.b_flake = Some "/site/image" && b.b_attr = None && b.b_nix_sandbox = Some "/scratch/nix"
-     && b.b_binds = [ "/src/corral" ] && b.b_cpus = 4 && b.b_mem = "32G"
-     && b.b_time = "01:00:00" && b.b_tmp = Some "20G");
+     && b.b_binds = [ "/src/corral" ]);
   check "round-trip"
     (match Policy.of_json (Policy.to_json p) with Ok p' -> p'.apptainer = p.apptainer | Error _ -> false);
   let rejects sec = match Policy.of_json (with_build sec) with Ok _ -> false | Error _ -> true in
   check "relative sandbox rejected" (rejects {|{ "nixSandbox": "nix" }|});
   check "relative bind rejected" (rejects {|{ "binds": [ "rel" ] }|});
-  check "zero cpus rejected" (rejects {|{ "slurm": { "cpus": 0 } }|});
   (* The flake reference. *)
   let d = Policy.default_image_build in
   let inst ?corral_flake b = Image_build.installable ?corral_flake ~version:"1.2.3" b in
@@ -379,7 +376,7 @@ let test_image_build () =
   bash_n "build.sh (submit)" job;
   check "header"
     (contains "#SBATCH --job-name=corral-myhost-image\n#SBATCH --account=acct\n" job
-     && contains "#SBATCH --cpus-per-task=4\n" job && contains "#SBATCH --tmp=20G\n" job
+     && not (contains "--cpus-per-task" job) && not (contains "--mem" job)
      && contains "#SBATCH --output=/state/myproject/apptainer/image-build/build-%j.log\n" job);
   check "sandbox binds: work, flake dir, extra"
     (contains

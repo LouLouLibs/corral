@@ -356,16 +356,11 @@
         # Host paths the Nix sandbox must see besides the flake: inputs
         # given as local paths.
         binds | Array String | default = [],
-        # The build job of `build --submit`; account, partition and
-        # exclude come from apptainer.slurm.
-        slurm | {
-          cpus | Number | default = 8,
-          mem | String | default = "32G",
-          time | String | default = "04:00:00",
-          # sbatch --tmp: node-local disk for the archive and the SIF,
-          # about three times the image. "" = not requested.
-          tmp | String | default = "",
-        } | default = {},
+        # The build job's size is not here: `build --submit "OPTS"` hands
+        # OPTS to sbatch as they are (e.g. "--cpus-per-task=8 --mem=32G
+        # --time=4:00:00 --tmp=60G"), on its command line, so they win over
+        # the job's #SBATCH lines (job name, log, and account, partition and
+        # exclude from apptainer.slurm).
       } | default = {},
     } | default = {},
 

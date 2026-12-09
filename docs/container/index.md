@@ -66,7 +66,8 @@ steps from the policy, on the cluster or as a Slurm job.
 ```bash
 corral apptainer --policy envs/vm/apptainer.ncl build            # print the build script
 corral apptainer --policy envs/vm/apptainer.ncl build --local    # run it here
-corral apptainer --policy envs/vm/apptainer.ncl build --submit   # sbatch it (--wait to wait)
+corral apptainer --policy envs/vm/apptainer.ncl build --submit "--cpus-per-task=8 --mem=32G --time=4:00:00 --tmp=60G"
+                                                                  # sbatch it (--wait to wait)
 ```
 
 `build` writes the policy's JSON to `<stateDir>/apptainer/image-build/`,
@@ -76,7 +77,13 @@ renames it over `apptainer.image` (a running session keeps the file it has
 open). If the image's manifest already covers the policy, it does nothing;
 `--force` rebuilds anyway (say, after a site overlay changed a package).
 
-Which flake, which Nix, and how big the job is come from `apptainer.build`:
+`--submit` takes the job's sbatch options as one string, as you would type
+them after `sbatch` (`""` for none). Its size is left to you and the
+cluster: those options go on sbatch's command line, so they win over the
+job's own `#SBATCH` lines (the job name `<jobName>-image`, the log, and the
+account, partition and exclude of `apptainer.slurm`).
+
+Which flake and which Nix come from `apptainer.build`:
 
 ```nickel
 apptainer = {
@@ -89,7 +96,6 @@ apptainer = {
     # (built with `sandbox = false`). "" = nix on PATH.
     nixSandbox = "/scratch/nix-sandbox",
     binds = [ "/path/to/a/local/flake/input" ],  # what the sandbox must see
-    slurm = { cpus = 8, mem = "32G", time = "04:00:00", tmp = "60G" },
   },
 },
 ```
@@ -107,8 +113,7 @@ packages.x86_64-linux.default = inputs.corral.mkImage {
 
 A build whose new image still lacks something the policy lists (a flake
 that passes its own `policy = ./policy.json`, say) fails with what is
-missing. `--submit` sbatches with the account, partition and exclude of
-`apptainer.slurm` and the job name `<jobName>-image`; the log is
+missing. A submitted build's log is
 `<stateDir>/apptainer/image-build/build-<jobid>.log`.
 
 The tool list is part of the image, so changing `tools` means a new image.
@@ -128,7 +133,7 @@ queued:
 ```
 corral: the image /path/to/myproject-tools.sif lacks what the policy lists: tools gawk, util-linux.
 Rebuild it from this policy:
-  corral apptainer --policy envs/vm/apptainer.ncl build --submit
+  corral apptainer --policy envs/vm/apptainer.ncl build --submit "SBATCH OPTIONS"
 or pass --ignore-image-mismatch to start without them.
 ```
 

@@ -120,17 +120,13 @@ type apptainer_bind = {
     [policyImage] for corral's flake, [default] for a site's.
     [b_nix_sandbox]: a writable Apptainer sandbox that has Nix, for a host
     without it; [None] = [nix] on [PATH]. [b_binds]: host paths the
-    sandbox must see (flake inputs given as local paths). The rest sizes
-    the Slurm job of [build --submit]. *)
+    sandbox must see (flake inputs given as local paths). The Slurm job
+    of [build --submit OPTS] is sized by OPTS, not here. *)
 type image_build = {
   b_flake : string option;
   b_attr : string option;
   b_nix_sandbox : string option;
   b_binds : string list;
-  b_cpus : int;
-  b_mem : string;
-  b_time : string;
-  b_tmp : string option;  (** [sbatch --tmp] *)
 }
 
 val default_image_build : image_build

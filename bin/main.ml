@@ -597,7 +597,7 @@ let apptainer_usage =
   corral apptainer --policy PATH [--project DIR] [--session NAME] shell
   corral apptainer --policy PATH [--project DIR] sessions
   corral apptainer --policy PATH --print-policy
-  corral apptainer --policy PATH [OPTIONS] build [--local | --submit [--wait]] [--force]
+  corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print            print the job script; stage nothing (default)
@@ -618,11 +618,15 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
   build              make the policy's image (apptainer.image, a SIF) from
                      the policy: nix build of mkImage, then apptainer build,
                      then the new SIF renamed over the old one. Alone it
-                     prints the script; --local runs it here, --submit
-                     sbatches it (apptainer.build.slurm sizes the job;
-                     account, partition, exclude as for a session; --wait
-                     waits for it). An image whose manifest already covers
-                     the policy is left alone unless --force.
+                     prints the script; --local runs it here.
+                     --submit SBATCH_OPTS sbatches it, with SBATCH_OPTS (one
+                     string, "" for none) on sbatch's command line as you
+                     would type them there, e.g.
+                       build --submit "--cpus-per-task=8 --mem=32G --time=4:00:00"
+                     They win over the job's account, partition and exclude
+                     (from apptainer.slurm). --wait waits for the job. An
+                     image whose manifest already covers the policy is left
+                     alone unless --force.
 
 Before --submit and --attach-to, the image's manifest (written by mkImage)
 is compared with the policy: a tool or R package the policy lists and the
@@ -647,9 +651,8 @@ them in a host file that merges into it:
       binds = [ { source = "/scratch/cache", readOnly = true, optional = true } ],
       env = { NAME = "value" },
       # for `build`: a site flake whose `default` calls mkImage (overlays,
-      # extraTools); Nix from a writable Apptainer sandbox; the build job
-      build = { flake = "/path/to/site-image", nixSandbox = "/scratch/nix-sandbox",
-                slurm = { cpus = 8, mem = "32G", time = "04:00:00", tmp = "60G" } },
+      # extraTools); Nix from a writable Apptainer sandbox
+      build = { flake = "/path/to/site-image", nixSandbox = "/scratch/nix-sandbox" },
     },
   }
 
@@ -832,7 +835,8 @@ let do_apptainer args =
   and mode = ref `Print and egress = ref None and detach = ref false
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
   and ignore_mismatch = ref false and job_name = ref None and session = ref None
-  and build = ref false and force = ref false and wait = ref false in
+  and build = ref (List.mem "build" args) and force = ref false and wait = ref false
+  and sbatch_opts = ref "" in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -882,6 +886,11 @@ let do_apptainer args =
     | "--print" :: r -> mode := `Print; parse r
     | "--print-policy" :: r -> mode := `Print_policy; parse r
     | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
+    (* For build, --submit takes the job's sbatch options (#33): the size
+       of a build is the cluster's business, not the policy's. *)
+    | "--submit" :: v :: r when !build -> sbatch_opts := v; mode := `Submit; parse r
+    | [ "--submit" ] when !build ->
+        bad "apptainer: build --submit takes the sbatch options as one string (\"\" for none)"
     | "--submit" :: r -> mode := `Submit; parse r
     | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
@@ -1126,7 +1135,7 @@ let do_apptainer args =
       | _ -> `Unchecked ("no " ^ Apptainer.manifest_path ^ " (built before corral 0.4.0?)")
   in
   let build_hint =
-    Printf.sprintf "corral apptainer --policy %s build --submit" (Filename.quote path)
+    Printf.sprintf "corral apptainer --policy %s build --submit \"SBATCH OPTIONS\"" (Filename.quote path)
   in
   let check_image () =
     let image = image_or_die () in
@@ -1198,8 +1207,15 @@ let do_apptainer args =
     (try Sys.remove manifest with Sys_error _ -> ());
     Util.log_info "building %s (in %s)" installable work;
     if submit then begin
-      let args = [ "sbatch"; "--parsable" ] @ (if !wait then [ "--wait" ] else []) @ [ script ] in
-      match Util.subprocess_capture_stdout ~prog:"sbatch" ~args:(Array.of_list args) () with
+      (* Through the shell, so the options split and quote as they would
+         typed after `sbatch`. *)
+      let cmd =
+        String.concat " "
+          ([ "exec sbatch --parsable" ] @ (if !wait then [ "--wait" ] else [])
+           @ [ !sbatch_opts; Filename.quote script ])
+      in
+      Util.log_info "sbatch %s" (String.trim (!sbatch_opts ^ " " ^ script));
+      match Util.subprocess_capture_stdout ~prog:"sh" ~args:[| "sh"; "-c"; cmd |] () with
       | Unix.WEXITED 0, out ->
           let id = List.hd (String.split_on_char ';' (String.trim out)) in
           let log = Filename.concat work ("build-" ^ id ^ ".log") in

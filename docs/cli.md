@@ -9,7 +9,7 @@ corral ls [--all] [--plain]
 corral clean ID… | --exited
 corral --version | --version-long
 corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | sessions | --print-policy)
-corral apptainer --policy PATH [OPTIONS] build [--local | --submit [--wait]] [--force]
+corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
 corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | sessions | --print-policy)
 ```
 
@@ -60,7 +60,7 @@ job; see [Running on Slurm](container/running.md). `corral apptainer
 | `--exclude NODES` | `sbatch --exclude`, comma-separated; added to `apptainer.slurm.exclude`. |
 | `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
 | `--print-policy` | Print the policy as JSON, exported through this binary's contract: what `mkImage { policy = …; }` builds from. |
-| `build` | Make `apptainer.image` from the policy: alone it prints the script, `--local` runs it here, `--submit` sbatches it (`--wait` waits). Skipped when the image already covers the policy, unless `--force`. See [building it with corral](container/index.md#building-it-with-corral). |
+| `build` | Make `apptainer.image` from the policy: alone it prints the script, `--local` runs it here, `--submit "SBATCH_OPTS"` sbatches it with those options on sbatch's command line (one string, `""` for none; `--wait` waits). Skipped when the image already covers the policy, unless `--force`. See [building it with corral](container/index.md#building-it-with-corral). |
 | `--ignore-image-mismatch` | Start even if the image's manifest lacks a tool or R package the policy lists; see [the image check](container/index.md#the-image-checks-itself-against-the-policy). |
 | `--egress MODE` | `fenced` (default), `unfenced` or `airgap`, as for a VM. |
 | `--bind SRC[:DST[:ro]]` | Extra bind, repeatable, after the policy's. |

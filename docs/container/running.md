@@ -9,7 +9,7 @@ corral apptainer --policy envs/vm/apptainer.ncl shell               # a shell in
 corral apptainer --policy envs/vm/apptainer.ncl --attach-to 123456  # inside an allocation you hold
 corral apptainer --policy envs/vm/apptainer.ncl --print             # the job script; stages nothing
 corral apptainer --policy envs/vm/apptainer.ncl sessions            # this project's sessions and their jobs
-corral apptainer --policy envs/vm/apptainer.ncl build --submit      # (re)build the image as a Slurm job
+corral apptainer --policy envs/vm/apptainer.ncl build --submit "--cpus-per-task=8 --mem=32G"   # (re)build the image
 scancel <jobid>                                                          # stop it
 ```
 
@@ -32,7 +32,7 @@ scancel <jobid>                                                          # stop 
   policy; a tool the policy lists and the image lacks stops the start. See
   [the image check](index.md#the-image-checks-itself-against-the-policy).
 - **`build`** makes the image from the policy, here (`--local`) or as a
-  Slurm job (`--submit`); see
+  Slurm job (`--submit "SBATCH OPTIONS"`); see
   [building it with corral](index.md#building-it-with-corral).
 
 Run one session per policy at a time: a second `--submit` shares the first

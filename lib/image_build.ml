@@ -99,10 +99,6 @@ let script o =
   if o.submit then begin
     List.iter (fun (k, v) -> p "#SBATCH --%s=%s\n" k v) o.slurm;
     p "#SBATCH --ntasks=1\n";
-    p "#SBATCH --cpus-per-task=%d\n" o.build.b_cpus;
-    p "#SBATCH --mem=%s\n" o.build.b_mem;
-    p "#SBATCH --time=%s\n" o.build.b_time;
-    Option.iter (p "#SBATCH --tmp=%s\n") o.build.b_tmp;
     p "#SBATCH --output=%s\n" (Filename.concat o.work "build-%j.log")
   end;
   p "# Written by `corral apptainer build` (#33): %s -> %s\n" o.installable o.image;

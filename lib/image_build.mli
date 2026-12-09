@@ -47,7 +47,10 @@ val nix_script : opts -> string
     non-sandboxed build leaves [/homeless-shelter] behind for. *)
 
 val script : opts -> string
-(** [build.sh]: the whole build, with the [#SBATCH] header when [submit]. *)
+(** [build.sh]: the whole build, with the [#SBATCH] header when [submit]:
+    [slurm], one task, the log under [work]. CPUs, memory, time and disk
+    are left to the options [build --submit OPTS] passes on sbatch's
+    command line. *)
 
 val manifest_copy : string
 (** Where [build.sh] leaves the new image's manifest, under [work]. *)
