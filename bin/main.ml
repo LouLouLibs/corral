@@ -598,6 +598,7 @@ let apptainer_usage =
   corral apptainer --policy PATH [--project DIR] sessions
   corral apptainer --policy PATH --print-policy
   corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
+  corral apptainer --policy PATH [OPTIONS] (push | pull [ID] | images [ID])
 
 Run a policy as an Apptainer instance under Slurm instead of a microVM.
   --print            print the job script; stage nothing (default)
@@ -626,7 +627,23 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
                      They win over the job's account, partition and exclude
                      (from apptainer.slurm). --wait waits for the job. An
                      image whose manifest already covers the policy is left
-                     alone unless --force.
+                     alone unless --force. Once the SIF is in place the build
+                     writes its build manifest beside it (IMAGE.json: tool
+                     versions, flake revision and inputs, sha256) and, with
+                     apptainer.store, uploads both (push).
+  push               write the image's build manifest beside it and upload
+                     both to apptainer.store as a new build (s3://.../NAME/
+                     ID.sif and ID.json, then latest.json). An image the
+                     store already has is not sent again.
+  pull [ID]          fetch build ID (default: apptainer.store.id, else the
+                     newest) from the store over the image
+  images [ID]        list the store's builds (* newest, = the image here);
+                     with ID, print that build's manifest
+
+With apptainer.store, --submit and --attach-to first fetch the build the
+store names (store.id, else the newest) when the image here is missing or
+another build; when the store cannot be read they start from the image
+here, as it is. The `aws` CLI does the transfers.
 
 Before --submit and --attach-to, the image's manifest (written by mkImage)
 is compared with the policy: a tool or R package the policy lists and the
@@ -836,7 +853,7 @@ let do_apptainer args =
   and extra_env = ref [] and exclude = ref [] and exclude_launch_node = ref None
   and ignore_mismatch = ref false and job_name = ref None and session = ref None
   and build = ref (List.mem "build" args) and force = ref false and wait = ref false
-  and sbatch_opts = ref "" in
+  and sbatch_opts = ref "" and store_cmd = ref None in
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
@@ -906,6 +923,17 @@ let do_apptainer args =
     | "shell" :: r -> mode := `Shell; parse r
     | "sessions" :: r -> mode := `Sessions; parse r
     | "build" :: r -> build := true; parse r
+    | "push" :: r -> store_cmd := Some `Push; parse r
+    | ("pull" | "images" as c) :: r ->
+        let id, r =
+          match r with
+          | v :: r' when String.length v > 0 && v.[0] <> '-' ->
+              if not (Image_store.is_id v) then bad "apptainer: %s: not a build id: %S" c v;
+              (Some v, r')
+          | _ -> (None, r)
+        in
+        store_cmd := Some (if c = "pull" then `Pull id else `Images id);
+        parse r
     | "--local" :: r -> mode := `Local; parse r
     | "--force" :: r -> force := true; parse r
     | "--wait" :: r -> wait := true; parse r
@@ -917,6 +945,8 @@ let do_apptainer args =
    | true, _ -> bad "apptainer: build takes --print, --local or --submit"
    | false, `Local -> bad "apptainer: --local is for build"
    | false, _ -> if !force || !wait then bad "apptainer: --force and --wait are for build");
+  if !store_cmd <> None && (!build || !mode <> `Print) then
+    bad "apptainer: push, pull and images take no build, --submit, --attach-to or --local";
   let path =
     match !policy with
     | Some p -> p
@@ -1127,27 +1157,212 @@ let do_apptainer args =
     let says what l = if l = [] then [] else [ Printf.sprintf "%s %s" what (String.concat ", " l) ] in
     String.concat "; " (says "tools" tools @ says "R packages" rpk)
   in
+  let read_image_manifest image =
+    match
+      Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"apptainer"
+        ~args:[| "apptainer"; "exec"; "--cleanenv"; "--containall"; image; "cat"; Apptainer.manifest_path |] ()
+    with
+    | exception _ -> Error "could not run apptainer"
+    | Unix.WEXITED 0, out -> (
+        try Ok (Yojson.Safe.from_string out) with Yojson.Json_error _ -> Error "unreadable manifest")
+    | _ -> Error ("no " ^ Apptainer.manifest_path ^ " (built before corral 0.4.0?)")
+  in
   let image_status image =
     if not (Sys.file_exists image) then `Missing
     else
-      match
-        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"apptainer"
-          ~args:[| "apptainer"; "exec"; "--cleanenv"; "--containall"; image; "cat"; Apptainer.manifest_path |] ()
-      with
-      | exception _ -> `Unchecked "could not run apptainer"
-      | Unix.WEXITED 0, out -> (
-          match Apptainer.image_gaps p (Yojson.Safe.from_string out) with
-          | exception Yojson.Json_error _ -> `Unchecked "unreadable manifest"
+      match read_image_manifest image with
+      | Error e -> `Unchecked e
+      | Ok j -> (
+          match Apptainer.image_gaps p j with
           | Error _ -> `Unchecked "unreadable manifest"
           | Ok ([], []) -> `Current
           | Ok g -> `Gaps g)
-      | _ -> `Unchecked ("no " ^ Apptainer.manifest_path ^ " (built before corral 0.4.0?)")
+  in
+  (* #35: built images kept in S3, the image here a copy. *)
+  let st = a.store in
+  let has_store = st.s_url <> None in
+  let no_aws = "no `aws` on PATH: the store needs the AWS CLI" in
+  let aws ?(quiet = false) args =
+    match
+      Util.subprocess_capture_stdout ~env:(Image_store.aws_env st) ~stdin_dev_null:true
+        ~stderr_dev_null:quiet ~prog:"aws" ~args:(Image_store.aws_argv st args) ()
+    with
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Error no_aws
+    | Unix.WEXITED 0, out -> Ok out
+    | Unix.WEXITED 127, _ -> Error no_aws
+    | _ -> Error ("aws s3 " ^ String.concat " " (List.tl args) ^ " failed")
+  in
+  let read_key key =
+    match aws ~quiet:true [ "s3"; "cp"; key; "-" ] with
+    | Error e -> Error (if e = no_aws then e else "cannot read " ^ key)
+    | Ok out -> (
+        try Ok (Yojson.Safe.from_string out)
+        with Yojson.Json_error _ -> Error ("unreadable " ^ key))
+  in
+  let sha256_file f =
+    match
+      Util.subprocess_capture_stdout ~stdin_dev_null:true ~prog:"sha256sum" ~args:[| "sha256sum"; f |] ()
+    with
+    | Unix.WEXITED 0, out -> List.hd (String.split_on_char ' ' (String.trim out))
+    | _ -> Util.log_error "sha256sum %s failed" f; exit 1
+  in
+  let read_json f =
+    Option.bind (Util.read_file_opt f) (fun s ->
+        try Some (Yojson.Safe.from_string s) with Yojson.Json_error _ -> None)
+  in
+  let write_json f j =
+    let tmp = Printf.sprintf "%s.new.%d" f (Unix.getpid ()) in
+    Util.write_file ~perm:0o644 tmp (Yojson.Safe.pretty_to_string j ^ "\n");
+    Unix.rename tmp f
+  in
+  let store_dir image = Image_store.dir st ~image in
+  (* The build the store names: [id], else store.id, else latest.json. *)
+  let store_target ?id image =
+    let key =
+      match id |? st.s_id with
+      | Some i -> Image_store.json_key st ~image i
+      | None -> Image_store.latest_key st ~image
+    in
+    read_key key
+  in
+  let is_copy_of image m =
+    Sys.file_exists image
+    && Image_store.id_of m <> None
+    &&
+    match read_json (Image_store.sidecar image) with
+    | Some sc ->
+        Image_store.id_of sc = Image_store.id_of m
+        && Image_store.size_of m = Some (Unix.stat image).Unix.st_size
+    | None -> false
+  in
+  (* Download next to the image, check the sha256, rename over it. *)
+  let fetch image m =
+    let id = Option.get (Image_store.id_of m) in
+    let tmp = Printf.sprintf "%s.new.%d" image (Unix.getpid ()) in
+    let drop () = try Sys.remove tmp with Sys_error _ -> () in
+    Util.mkdir_p (Filename.dirname image);
+    Util.log_info "fetching build %s from %s to %s" id (store_dir image) image;
+    match aws [ "s3"; "cp"; Image_store.sif_key st ~image id; tmp ] with
+    | Error e -> drop (); Error e
+    | Ok _ ->
+        let sha = sha256_file tmp in
+        if Some sha <> Image_store.sha256_of m then begin
+          drop ();
+          Error (Printf.sprintf "build %s: the SIF's sha256 is %s, its manifest says %s" id sha
+                   (Option.value (Image_store.sha256_of m) ~default:"nothing"))
+        end
+        else begin
+          Unix.chmod tmp 0o755;
+          Unix.rename tmp image;
+          write_json (Image_store.sidecar image) m;
+          Util.log_info "%s is now build %s" image id;
+          Ok ()
+        end
+  in
+  (* Before a start: the image here is the build the store names. A store
+     that cannot be read leaves the image here as it is. *)
+  let sync_image image =
+    if has_store && not (Filename.is_relative image || String.contains image ':') then
+      let keep why =
+        if Sys.file_exists image then
+          Util.log_warn "image store: %s; starting from %s as it is" why image
+        else begin
+          Util.log_error "no image at %s, and from the store: %s" image why;
+          exit 1
+        end
+      in
+      match store_target image with
+      | Error e -> keep (e ^ " (no build pushed yet? `corral apptainer push` sends this one)")
+      | Ok m when is_copy_of image m -> ()
+      | Ok m -> ( match fetch image m with Ok () -> () | Error e -> keep e)
+  in
+  (* The build manifest, beside the image and (with a store) in it. *)
+  let push image =
+    if not (Sys.file_exists image) then (Util.log_error "no image at %s" image; exit 1);
+    let sha = sha256_file image in
+    let st_ = Unix.stat image in
+    let m =
+      match read_json (Image_store.sidecar image) with
+      | Some sc when Image_store.sha256_of sc = Some sha && Image_store.id_of sc <> None -> sc
+      | _ ->
+          let image_manifest =
+            match read_image_manifest image with
+            | Ok j -> j
+            | Error e -> Util.log_warn "%s: %s; the build manifest will not list its tools" image e; `Assoc []
+          in
+          let work = Image_build.work_dir ~state_dir in
+          let build_info =
+            match read_json (Filename.concat work Image_build.build_info) with
+            | Some (`Assoc l as b) when List.assoc_opt "sha256" l = Some (`String sha) -> Some b
+            | _ -> None
+          in
+          let flake_metadata =
+            if build_info = None then None
+            else read_json (Filename.concat work Image_build.flake_metadata)
+          in
+          if build_info = None then
+            Util.log_warn "%s was not made by the last build here: its manifest cannot say how it was built" image;
+          Image_store.manifest
+            ~id:(Image_store.make_id ~time:st_.Unix.st_mtime ~sha256:sha)
+            ~image_manifest ~sha256:sha ~size:st_.Unix.st_size
+            ~corral:(Build_info.version, Build_info.rev)
+            ?build_info ?flake_metadata ()
+    in
+    let id = Option.get (Image_store.id_of m) in
+    let side = Image_store.sidecar image in
+    write_json side m;
+    Util.log_info "build manifest %s (build %s)" side id;
+    if not has_store then
+      Util.log_info "no apptainer.store: the manifest stays beside the image only"
+    else begin
+      let die e = Util.log_error "push to %s: %s" (store_dir image) e; exit 1 in
+      let ok = function Ok _ -> () | Error e -> die e in
+      (match aws ~quiet:true [ "s3"; "ls"; Image_store.sif_key st ~image id ] with
+       | Ok out when String.trim out <> "" ->
+           Util.log_info "the store has build %s already" id
+       | Error e when e = no_aws -> die e
+       | _ ->
+           Util.log_info "uploading %s to %s" image (Image_store.sif_key st ~image id);
+           ok (aws [ "s3"; "cp"; image; Image_store.sif_key st ~image id ]));
+      ok (aws [ "s3"; "cp"; side; Image_store.json_key st ~image id ]);
+      ok (aws [ "s3"; "cp"; side; Image_store.latest_key st ~image ]);
+      Util.log_info "%s/latest.json is build %s" (store_dir image) id
+    end
+  in
+  let list_images image =
+    let dir = store_dir image in
+    match aws [ "s3"; "ls"; dir ^ "/" ] with
+    | Error e -> Util.log_error "%s: %s" dir e; exit 1
+    | Ok out ->
+        let ids =
+          String.split_on_char '\n' out
+          |> List.filter_map (fun l ->
+                 match List.rev (String.split_on_char ' ' (String.trim l)) with
+                 | f :: _ when Filename.check_suffix f ".json" && f <> "latest.json" ->
+                     Some (Filename.chop_suffix f ".json")
+                 | _ -> None)
+          |> List.sort compare
+        in
+        let latest = Result.fold ~ok:Image_store.id_of ~error:(fun _ -> None) (read_key (Image_store.latest_key st ~image)) in
+        let here = Option.bind (read_json (Image_store.sidecar image)) Image_store.id_of in
+        if ids = [] then Util.log_info "no builds in %s yet" dir
+        else begin
+          Printf.printf "%s/  (* newest, = the image at %s)\n" dir image;
+          List.iter
+            (fun id ->
+              let mark = (if Some id = latest then "*" else " ") ^ if Some id = here then "=" else " " in
+              match read_key (Image_store.json_key st ~image id) with
+              | Ok j -> Printf.printf "%s %s\n" mark (Image_store.summary j)
+              | Error e -> Printf.printf "%s %s  (%s)\n" mark id e)
+            ids
+        end
   in
   let build_hint =
     Printf.sprintf "corral apptainer --policy %s build --submit \"SBATCH OPTIONS\"" (Filename.quote path)
   in
   let check_image () =
     let image = image_or_die () in
+    sync_image image;
     match image_status image with
     | `Missing when not (Filename.is_relative image) ->
         Util.log_error "no image at %s; make it with\n  %s" image build_hint;
@@ -1192,7 +1407,15 @@ let do_apptainer args =
       @ o "partition" (!partition |? a.partition)
       @ (match (if submit then Lazy.force exclude else []) with [] -> [] | l -> [ ("exclude", String.concat "," l) ])
     in
-    let o : Image_build.opts = { image; work; installable; build = b; slurm; submit } in
+    (* Then the build manifest, and the upload with a store: this binary,
+       this policy, on the node that built it. *)
+    let after =
+      Some
+        (String.concat " "
+           [ Filename.quote Sys.executable_name; "apptainer"; "--policy"; Filename.quote (abs path);
+             "--image"; Filename.quote image; "push" ])
+    in
+    let o : Image_build.opts = { image; work; installable; build = b; slurm; submit; after } in
     if !mode = `Print then begin
       print_string (Image_build.script o);
       print_string "\n# ---- nix-build.sh ----\n";
@@ -1213,7 +1436,9 @@ let do_apptainer args =
     let script = Filename.concat work "build.sh" in
     Util.write_file ~perm:0o700 script (Image_build.script o);
     let manifest = Filename.concat work Image_build.manifest_copy in
-    (try Sys.remove manifest with Sys_error _ -> ());
+    List.iter
+      (fun f -> try Sys.remove (Filename.concat work f) with Sys_error _ -> ())
+      [ Image_build.manifest_copy; Image_build.build_info; Image_build.flake_metadata ];
     Util.log_info "building %s (in %s)" installable work;
     if submit then begin
       (* Through the shell, so the options split and quote as they would
@@ -1259,6 +1484,34 @@ let do_apptainer args =
               exit 1)
   in
   if !build then (run_build (); exit 0);
+  (match !store_cmd with
+   | None -> ()
+   | Some cmd ->
+       let image = image_or_die () in
+       if Filename.is_relative image || String.contains image ':' then
+         bad "apptainer: the store keeps SIFs: the image must be an absolute path, not %S" image;
+       let need_store () =
+         if not has_store then begin
+           Util.log_error "no apptainer.store in the policy: set store.url (s3://bucket/prefix)";
+           exit 2
+         end
+       in
+       (match cmd with
+        | `Push -> push image
+        | `Pull id -> (
+            need_store ();
+            match store_target ?id image with
+            | Error e -> Util.log_error "%s" e; exit 1
+            | Ok m when is_copy_of image m ->
+                Util.log_info "%s is build %s already" image (Option.get (Image_store.id_of m))
+            | Ok m -> ( match fetch image m with Ok () -> () | Error e -> Util.log_error "%s" e; exit 1))
+        | `Images None -> need_store (); list_images image
+        | `Images (Some id) -> (
+            need_store ();
+            match read_key (Image_store.json_key st ~image id) with
+            | Ok j -> print_endline (Yojson.Safe.pretty_to_string j)
+            | Error e -> Util.log_error "%s" e; exit 1));
+       exit 0);
   match !mode with
   | `Print_policy | `Local -> assert false
   | `Print ->

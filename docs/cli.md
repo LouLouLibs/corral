@@ -10,6 +10,7 @@ corral clean ID… | --exited
 corral --version | --version-long
 corral apptainer --policy PATH [OPTIONS] (--print | --submit [--detach] | --attach-to JOBID | shell | sessions | --print-policy)
 corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
+corral apptainer --policy PATH [OPTIONS] (push | pull [ID] | images [ID])
 corral docker --policy PATH [OPTIONS] (--print | up [--detach] | shell | down | sessions | --print-policy)
 ```
 
@@ -61,6 +62,9 @@ job; see [Running on Slurm](container/running.md). `corral apptainer
 | `--no-exclude-launch-node` | Allow the node `--submit` runs on; see [which node it lands on](container/running.md#which-node-it-lands-on). |
 | `--print-policy` | Print the policy as JSON, exported through this binary's contract: what `mkImage { policy = …; }` builds from. |
 | `build` | Make `apptainer.image` from the policy: alone it prints the script, `--local` runs it here, `--submit "SBATCH_OPTS"` sbatches it with those options on sbatch's command line (one string, required; `--wait` waits). Skipped when the image already covers the policy, unless `--force`. See [building it with corral](container/index.md#building-it-with-corral). |
+| `push` | Write the image's build manifest beside it (`<image>.json`) and upload both to `apptainer.store`. A build the store has already is not sent again. See [keeping built images](container/index.md#keeping-built-images-the-manifest-and-the-store). |
+| `pull [ID]` | Fetch build `ID` (default: `store.id`, else the newest) from the store over the image, after checking its sha256. |
+| `images [ID]` | List the store's builds (`*` marks the newest, `=` the image here). With `ID`, print that build's manifest. |
 | `--ignore-image-mismatch` | Start even if the image's manifest lacks a tool or R package the policy lists; see [the image check](container/index.md#the-image-checks-itself-against-the-policy). |
 | `--egress MODE` | `fenced` (default), `unfenced` or `airgap`, as for a VM. |
 | `--bind SRC[:DST[:ro]]` | Extra bind, repeatable, after the policy's. |

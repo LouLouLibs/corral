@@ -23,7 +23,8 @@
 # (#33). A pure build sees "" there, so nothing changes for it.
 #
 # The image carries /etc/corral-image.json, the names it was built
-# from; the launcher compares it with the policy before each start.
+# from and the version and store path each resolved to; the launcher
+# compares the names with the policy before each start.
 { lib, mkGuest, corralPkg }:
 let policyFromEnv = builtins.getEnv "CORRAL_IMAGE_POLICY_JSON"; in
 { name ? "corral-tools"
@@ -50,10 +51,20 @@ let
     ++ tools ++ extraTools);
   allRPackages = lib.unique ((pol.r.packages or [ ]) ++ rPackages);
 
+  # What each name resolved to (#35): the names alone do not say which
+  # claude-code or julia is inside.
+  versionOf = n: p: {
+    name = n;
+    pname = p.pname or (lib.getName p);
+    version = p.version or (lib.getVersion p);
+    path = "${p}";
+  };
   manifest = pkgs.writeText "corral-image.json" (builtins.toJSON {
     inherit name;
     tools = allTools;
     rPackages = allRPackages;
+    versions = map (n: versionOf n pkgs.${n}) allTools;
+    rVersions = map (n: versionOf n pkgs.rPackages.${n}) allRPackages;
   });
 
   toolPkgs = map (n: pkgs.${n}) allTools;

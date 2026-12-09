@@ -362,6 +362,25 @@
         # the job's #SBATCH lines (job name, log, and account, partition and
         # exclude from apptainer.slurm).
       } | default = {},
+      # Where built images are kept (#35). `build` uploads each new SIF
+      # with its build manifest (tool versions, flake revision and inputs,
+      # sha256) to <url>/<name>/<id>.{sif,json} and points
+      # <url>/<name>/latest.json at it; `image` above is then a copy, which
+      # a start fetches again when it is missing or another build. Needs
+      # the `aws` CLI.
+      store | {
+        # s3://bucket/prefix. "" = no store: `image` is the only copy.
+        url | String | default = "",
+        # An S3-compatible endpoint, e.g. a campus Ceph. "" = AWS.
+        endpoint | String | default = "",
+        # The directory under url. "" = the image's file name without .sif.
+        name | String | default = "",
+        # A build to run (from `corral apptainer images`). "" = the newest.
+        id | String | default = "",
+        # An AWS shared credentials file. "" = the AWS CLI's own lookup
+        # ($AWS_SHARED_CREDENTIALS_FILE, ~/.aws/credentials).
+        credentialsFile | String | default = "",
+      } | default = {},
     } | default = {},
 
     # Site settings for `corral docker` (the same cage as a Docker or

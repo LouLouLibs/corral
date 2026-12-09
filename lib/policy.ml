@@ -80,6 +80,17 @@ type image_build = {
 let default_image_build =
   { b_flake = None; b_attr = None; b_nix_sandbox = None; b_binds = [] }
 
+type image_store = {
+  s_url : string option;
+  s_endpoint : string option;
+  s_name : string option;
+  s_id : string option;
+  s_credentials : string option;
+}
+
+let no_image_store =
+  { s_url = None; s_endpoint = None; s_name = None; s_id = None; s_credentials = None }
+
 type apptainer = {
   image : string option;
   account : string option;
@@ -92,12 +103,13 @@ type apptainer = {
   binds : apptainer_bind list;
   site_env : (string * string) list;
   build : image_build;
+  store : image_store;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
     exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [];
-    build = default_image_build }
+    build = default_image_build; store = no_image_store }
 
 type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
 type docker_user = User_auto | User_host | User_root
@@ -456,6 +468,26 @@ let parse_image_build j =
     b_binds = binds;
   }
 
+let parse_image_store j =
+  let str k = opt_str (in_field_or k "" must_string j) in
+  let url = str "url" in
+  Option.iter
+    (fun u ->
+      if not (String.length u > 5 && String.sub u 0 5 = "s3://") then
+        fail "apptainer.store.url: expected s3://bucket/prefix, got %S" u)
+    url;
+  let creds = str "credentialsFile" in
+  Option.iter
+    (fun f ->
+      if f.[0] <> '/' then fail "apptainer.store.credentialsFile: must be an absolute path, got %S" f)
+    creds;
+  let name = str "name" in
+  Option.iter
+    (fun n ->
+      if String.contains n '/' then fail "apptainer.store.name: no slashes, got %S" n)
+    name;
+  { s_url = url; s_endpoint = str "endpoint"; s_name = name; s_id = str "id"; s_credentials = creds }
+
 let parse_apptainer j =
   let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
   {
@@ -472,6 +504,7 @@ let parse_apptainer j =
     binds = in_field_or "binds" [] (fun j' -> List.map parse_apptainer_bind (must_list j')) j;
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
     build = in_field_or "build" default_image_build parse_image_build j;
+    store = in_field_or "store" no_image_store parse_image_store j;
   }
 
 let parse_docker j =
@@ -819,6 +852,11 @@ let json_of_apptainer (a : apptainer) =
        `Assoc
          [ "flake", s b.b_flake; "attr", s b.b_attr; "nixSandbox", s b.b_nix_sandbox;
            "binds", json_of_string_list b.b_binds ]);
+      "store",
+      (let t = a.store in
+       `Assoc
+         [ "url", s t.s_url; "endpoint", s t.s_endpoint; "name", s t.s_name;
+           "id", s t.s_id; "credentialsFile", s t.s_credentials ]);
     ]
 
 let json_of_docker (d : docker) =
