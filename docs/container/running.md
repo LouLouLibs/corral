@@ -17,7 +17,11 @@ scancel <jobid>                                                          # stop 
   `sbatch`. CPUs and memory come from `resources`. On a terminal it waits,
   reporting the job's state (`PENDING (Priority)`, `RUNNING`), until the
   cage is ready, then opens a shell. Leaving that shell leaves the session
-  running and prints the `shell` command for later.
+  running. corral then prints the command to get back in and the command to
+  stop the session. For a submitted job that is `scancel JOBID`. For an
+  `--attach-to` session it cancels only the session's step, because
+  cancelling the job would end your whole allocation. The note is printed
+  after every `shell` as well; if the job has ended, it says so instead.
 - **`--detach`** (or no terminal) returns as soon as the job is submitted.
 - **`shell`** opens a login shell in the instance through `srun --overlap
   --pty` on the job's node. It works from any node, and you can open as

@@ -399,6 +399,7 @@ let job_script ?is_file (p : Policy.t) o =
   line "NAME=%s" (q o.instance);
   line "echo \"${SLURM_JOB_ID:-none}\" > \"$S/job.id\"";
   line "hostname > \"$S/job.node\"";
+  line "echo \"${SLURM_STEP_ID:-}\" > \"$S/job.step\"";
   line "rm -f \"$S/run/ready\" \"$S/run/egress.sock\"";
   line "PROXY= TMPW=";
   line "cleanup() {";
