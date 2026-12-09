@@ -620,7 +620,7 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
                      then the new SIF renamed over the old one. Alone it
                      prints the script; --local runs it here.
                      --submit SBATCH_OPTS sbatches it, with SBATCH_OPTS (one
-                     string, "" for none) on sbatch's command line as you
+                     string, required) on sbatch's command line as you
                      would type them there, e.g.
                        build --submit "--cpus-per-task=8 --mem=32G --time=4:00:00"
                      They win over the job's account, partition and exclude
@@ -840,6 +840,12 @@ let do_apptainer args =
   let bad fmt =
     Printf.ksprintf (fun s -> Util.log_error "%s" s; prerr_string apptainer_usage; exit 2) fmt
   in
+  (* What `build --submit` must not take for its sbatch options: a word
+     of this command line, not of sbatch's. *)
+  let corral_flags =
+    [ "--wait"; "--force"; "--local"; "--print"; "--detach"; "--print-policy";
+      "--ignore-image-mismatch"; "--no-exclude-launch-node"; "--submit"; "build" ]
+  in
   let rec parse = function
     | [] -> ()
     | ("-h" | "--help") :: _ -> print_string apptainer_usage; exit 0
@@ -888,9 +894,12 @@ let do_apptainer args =
     | "--ignore-image-mismatch" :: r -> ignore_mismatch := true; parse r
     (* For build, --submit takes the job's sbatch options (#33): the size
        of a build is the cluster's business, not the policy's. *)
-    | "--submit" :: v :: r when !build -> sbatch_opts := v; mode := `Submit; parse r
-    | [ "--submit" ] when !build ->
-        bad "apptainer: build --submit takes the sbatch options as one string (\"\" for none)"
+    | "--submit" :: v :: r
+      when !build && String.trim v <> "" && not (List.mem v corral_flags) ->
+        sbatch_opts := v; mode := `Submit; parse r
+    | "--submit" :: _ when !build ->
+        bad "apptainer: build --submit needs the job's sbatch options as one string, e.g.\n  \
+             build --submit \"--cpus-per-task=8 --mem=32G --time=4:00:00\""
     | "--submit" :: r -> mode := `Submit; parse r
     | "--detach" :: r -> detach := true; parse r
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r

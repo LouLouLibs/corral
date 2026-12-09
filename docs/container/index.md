@@ -78,7 +78,7 @@ open). If the image's manifest already covers the policy, it does nothing;
 `--force` rebuilds anyway (say, after a site overlay changed a package).
 
 `--submit` takes the job's sbatch options as one string, as you would type
-them after `sbatch` (`""` for none). Its size is left to you and the
+them after `sbatch`; it is required. Its size is left to you and the
 cluster: those options go on sbatch's command line, so they win over the
 job's own `#SBATCH` lines (the job name `<jobName>-image`, the log, and the
 account, partition and exclude of `apptainer.slurm`).
