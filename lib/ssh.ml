@@ -221,6 +221,8 @@ let wait_ready ?(timeout = 300.0) (a : attach_info) =
 
 let run_interactive (a : attach_info) =
   let argv = ssh_argv a in
+  (* A guest TUI cut off with the VM leaves the terminal in its modes. *)
+  Util.with_terminal_restored @@ fun () ->
   match
     Unix.create_process "ssh" argv Unix.stdin Unix.stdout Unix.stderr
   with

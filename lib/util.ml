@@ -170,3 +170,41 @@ let log_error ?(name = "corral") fmt =
    "<name>: ▶ <message>". *)
 let log_phase ?(name = "corral") fmt =
   log_line ~tag_codes:"1;36" ~body_codes:"1" ~name ("\xe2\x96\xb6 " ^^ fmt)
+
+(* --- terminal hand-back ------------------------------------------- *)
+
+(* Modes a full-screen program may turn on and, when killed (a Slurm
+   time limit, scancel), never turn off: mouse tracking and its
+   encodings, focus events, bracketed paste, application cursor keys and
+   keypad, kitty keyboard flags, xterm modifyOtherKeys. Left on, every
+   mouse move reaches the shell as text like "35;93;47M". Terminals
+   ignore sequences they do not know, so this is safe to send to any. *)
+let terminal_reset_sequence =
+  String.concat ""
+    [ "\027[?1000l"; "\027[?1002l"; "\027[?1003l"; "\027[?1005l"; "\027[?1006l";
+      "\027[?1015l"; "\027[?1016l"; "\027[?1004l"; "\027[?2004l"; "\027[?1l"; "\027>";
+      "\027[<u"; "\027[>4m"; "\027[?25h"; "\027[0m" ]
+
+(* Run [f], which hands the terminal to an interactive child and returns
+   its exit code, then take the terminal back: the line settings saved
+   before, and [terminal_reset_sequence]. After an unclean exit the
+   restore also drops input still queued (mouse reports sent while the
+   child was dying), so it does not land at the shell prompt. Does
+   nothing to a stdin or stdout that is not a terminal. *)
+let with_terminal_restored (f : unit -> int) : int =
+  let saved = if Unix.isatty Unix.stdin then (try Some (Unix.tcgetattr Unix.stdin) with _ -> None) else None in
+  let restore rc =
+    if Unix.isatty Unix.stdout then begin
+      (try ignore (Unix.write_substring Unix.stdout terminal_reset_sequence 0
+                     (String.length terminal_reset_sequence))
+       with Unix.Unix_error _ -> ())
+    end;
+    match saved with
+    | Some t ->
+        let when_ = if rc = 0 then Unix.TCSANOW else Unix.TCSAFLUSH in
+        (try Unix.tcsetattr Unix.stdin when_ t with Unix.Unix_error _ -> ())
+    | None -> ()
+  in
+  match f () with
+  | rc -> restore rc; rc
+  | exception e -> restore 255; raise e
