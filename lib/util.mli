@@ -81,3 +81,9 @@ val terminal_reset_sequence : string
     settings saved before (dropping queued input after a non-zero code)
     and writes [terminal_reset_sequence] when stdout is a terminal. *)
 val with_terminal_restored : (unit -> int) -> int
+
+(** [run_interactive argv] runs [argv] on this terminal, ignoring SIGINT
+    and SIGQUIT while it runs, and returns its exit code (255 if a signal
+    ended it, 127 if it could not start), with the terminal taken back as
+    by [with_terminal_restored]. *)
+val run_interactive : string list -> int

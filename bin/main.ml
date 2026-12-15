@@ -1123,30 +1123,11 @@ let do_apptainer args =
       if id = "none" then inner
       else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
     in
-    (* Spawned, not exec'd, as for a VM: once the shell returns, say how
-       to get back in and how to end the session. Its exit code is passed
-       through. *)
-    (* A TUI killed with the job (time limit, scancel) leaves the
-       terminal in its modes: take it back before the note. *)
-    let rc =
-      Util.with_terminal_restored @@ fun () ->
-      match Unix.create_process (List.hd argv) (Array.of_list argv) Unix.stdin Unix.stdout Unix.stderr with
-      | exception Unix.Unix_error _ -> Util.log_error "cannot run %s" (List.hd argv); exit 127
-      | pid ->
-          let prev_int = Sys.signal Sys.sigint Sys.Signal_ignore in
-          let prev_quit = Sys.signal Sys.sigquit Sys.Signal_ignore in
-          let rec wait () =
-            match Unix.waitpid [] pid with
-            | _, Unix.WEXITED rc -> rc
-            | _, (Unix.WSIGNALED _ | Unix.WSTOPPED _) -> 255
-            | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
-          in
-          Fun.protect
-            ~finally:(fun () ->
-              Sys.set_signal Sys.sigint prev_int;
-              Sys.set_signal Sys.sigquit prev_quit)
-            wait
-    in
+    (* Spawned, not exec'd, as for a VM: once the shell returns, take
+       the terminal back (a TUI killed with the job leaves it in its
+       modes), then say how to get back in and how to end the session.
+       Its exit code is passed through. *)
+    let rc = Util.run_interactive argv in
     let read f = Option.map String.trim (Util.read_file_opt (s ^ "/" ^ f)) in
     let running =
       id = "none"
@@ -1897,7 +1878,6 @@ let do_docker args =
   let run_noout argv =
     Sys.command (String.concat " " (List.map Filename.quote argv) ^ " >/dev/null")
   in
-  let exec argv = Unix.execvp (List.hd argv) (Array.of_list argv) in
   let running o n = capture (Docker.running_argv o n) = Some "true" in
   let state_dir = Option.get p.state_dir in
   let session_flag = match !session with Some n -> " --session " ^ n | None -> "" in
@@ -1915,7 +1895,9 @@ let do_docker args =
         (if others = [] then "" else "; running: " ^ String.concat ", " others);
       exit 1
     end;
-    exec (Docker.shell_argv ~tty:(Unix.isatty Unix.stdin) o)
+    (* Spawned, not exec'd: a TUI cut off when the container stops
+       leaves the terminal in its modes, so take it back afterwards. *)
+    exit (Util.run_interactive (Docker.shell_argv ~tty:(Unix.isatty Unix.stdin) o))
   in
   let ensure_image o =
     if quiet (Docker.image_present_argv o) <> 0 then

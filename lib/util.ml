@@ -208,3 +208,27 @@ let with_terminal_restored (f : unit -> int) : int =
   match f () with
   | rc -> restore rc; rc
   | exception e -> restore 255; raise e
+
+(* Run [argv] in the foreground on this process's terminal and return
+   its exit code (255 if a signal ended it), then take the terminal back
+   with [with_terminal_restored]. SIGINT and SIGQUIT are ignored here
+   while it runs: the child owns the terminal, so a stray Ctrl-C must
+   not kill this process and skip what the caller does afterwards. *)
+let run_interactive argv =
+  with_terminal_restored @@ fun () ->
+  match Unix.create_process (List.hd argv) (Array.of_list argv) Unix.stdin Unix.stdout Unix.stderr with
+  | exception Unix.Unix_error _ -> log_error "cannot run %s" (List.hd argv); 127
+  | pid ->
+      let prev_int = Sys.signal Sys.sigint Sys.Signal_ignore in
+      let prev_quit = Sys.signal Sys.sigquit Sys.Signal_ignore in
+      let rec wait () =
+        match Unix.waitpid [] pid with
+        | _, Unix.WEXITED rc -> rc
+        | _, (Unix.WSIGNALED _ | Unix.WSTOPPED _) -> 255
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Sys.set_signal Sys.sigint prev_int;
+          Sys.set_signal Sys.sigquit prev_quit)
+        wait
