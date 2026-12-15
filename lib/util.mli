@@ -69,3 +69,15 @@ val log_info : ?name:string -> ('a, unit, string, unit) format4 -> 'a
 val log_warn : ?name:string -> ('a, unit, string, unit) format4 -> 'a
 val log_error : ?name:string -> ('a, unit, string, unit) format4 -> 'a
 val log_phase : ?name:string -> ('a, unit, string, unit) format4 -> 'a
+
+(** Escape sequences that turn off modes a killed full-screen program
+    may leave on (mouse tracking, bracketed paste, focus events, kitty
+    keyboard, modifyOtherKeys, application keys), show the cursor and
+    reset attributes. *)
+val terminal_reset_sequence : string
+
+(** [with_terminal_restored f] runs [f], which hands the terminal to an
+    interactive child and returns its exit code, then restores the line
+    settings saved before (dropping queued input after a non-zero code)
+    and writes [terminal_reset_sequence] when stdout is a terminal. *)
+val with_terminal_restored : (unit -> int) -> int

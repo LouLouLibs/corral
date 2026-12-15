@@ -1126,7 +1126,10 @@ let do_apptainer args =
     (* Spawned, not exec'd, as for a VM: once the shell returns, say how
        to get back in and how to end the session. Its exit code is passed
        through. *)
+    (* A TUI killed with the job (time limit, scancel) leaves the
+       terminal in its modes: take it back before the note. *)
     let rc =
+      Util.with_terminal_restored @@ fun () ->
       match Unix.create_process (List.hd argv) (Array.of_list argv) Unix.stdin Unix.stdout Unix.stderr with
       | exception Unix.Unix_error _ -> Util.log_error "cannot run %s" (List.hd argv); exit 127
       | pid ->
