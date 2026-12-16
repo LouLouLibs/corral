@@ -163,6 +163,27 @@ let test_profile () =
   check "julia project" (contains "JULIA_PROJECT='/work/env/julia'" pj);
   check "julia depot" (contains "JULIA_DEPOT_PATH=/work/.julia" pj)
 
+let test_wrappers () =
+  let p = policy () in
+  let codex =
+    { p.agent with preset = "codex"; name = "codex"; command = "codex";
+      flags = [ "--dangerously-bypass-approvals-and-sandbox" ] }
+  in
+  let p = { p with extra_agents = [ codex ] } in
+  let w = Apptainer.wrappers p in
+  let get n = match List.assoc_opt n w with Some s -> s | None -> failwith ("no wrapper " ^ n) in
+  List.iter (fun (n, s) -> bash_n n s) w;
+  check "names" (List.map fst w = [ "agent-run"; "claude-run"; "codex"; "codex-run" ]);
+  check "claude-run flags" (contains "'--dangerously-skip-permissions' \"$@\"" (get "claude-run"));
+  check "agent-run = default agent" (get "agent-run" = get "claude-run");
+  check "codex-run flags" (contains "'--dangerously-bypass-approvals-and-sandbox'" (get "codex-run"));
+  check "bare codex: sandbox off" (contains "sandbox_mode=\"danger-full-access\"" (get "codex"));
+  check "bare codex: prompts kept" (not (contains "bypass" (get "codex")));
+  check "shim skips bin/" (contains "PATH=/bin:/usr/bin command -v 'codex'" (get "codex"));
+  check "no bare claude shim" (not (List.mem_assoc "claude" w));
+  check "bin/ first on PATH"
+    (contains "export PATH=/etc/corral/bin:/bin:/usr/bin" (Apptainer.profile p))
+
 let test_gitconfig () =
   let g = Apptainer.gitconfig (policy ()) in
   check "catch-all blocked" (contains "[url \"https://blocked.invalid/\"]" g);
@@ -520,6 +541,7 @@ let cases =
     "job-unfenced-gpu", test_job_unfenced_gpu;
     "job-airgap", test_job_airgap;
     "profile", test_profile;
+    "wrappers", test_wrappers;
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;

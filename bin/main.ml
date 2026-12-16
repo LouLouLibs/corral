@@ -823,6 +823,10 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   Util.write_file ~perm:0o644 (etc_dir ^ "/profile.sh") (Apptainer.profile ~extra_env p);
   Util.write_file ~perm:0o644 (etc_dir ^ "/gitconfig") (Apptainer.gitconfig p);
   Util.write_file ~perm:0o755 (etc_dir ^ "/init.sh") (Apptainer.init_script p);
+  Util.mkdir_p ~perm:0o755 (etc_dir ^ "/bin");
+  List.iter
+    (fun (name, script) -> Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ name) script)
+    (Apptainer.wrappers p);
   (* Home-state files (e.g. an agent's login state next to its config
      dir): seeded once from the host's $HOME, as the microVM launcher
      does; after that the cage's own copy persists in home/. *)
