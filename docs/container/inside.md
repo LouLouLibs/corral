@@ -50,7 +50,11 @@ it in `/etc/corral/skills/`, and `init.sh` copies it into
 That dir is rebuilt at each start. It also links the skills in the host's
 `~/<configDir>/skills` when the config is bound (`auth = 'bind`), so your
 own skills come along, read-only. A skill the cage writes there itself is
-kept.
+kept. An agent's `skillsHost` adds more host dirs of skills (relative to
+`$HOME`; missing ones are skipped), each bound read-only at
+`/var/lib/corral-skills/<agent>/<i>`. For codex it defaults to
+`[".codex/skills"]`, where codex keeps your skills even when `CODEX_HOME`
+points elsewhere.
 
 ## Other agents and rex panes
 

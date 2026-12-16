@@ -51,11 +51,16 @@ val fenced : Policy.t -> bool
 val home : Policy.t -> string
 (** [/home/<guest.username>] — needs a resolved policy. *)
 
-val with_host_configs : home:string -> Policy.t -> Policy.t
+val with_host_configs : ?exists:(string -> bool) -> home:string -> Policy.t -> Policy.t
 (** For [auth = bind]: each agent's [config_host] as [home/<config_dir>],
     unless already set, without touching the disk ([--print]). The
     staging path uses [Boot.prepare_host_paths], which also creates the
-    directories so their binds do not fail. *)
+    directories so their binds do not fail. Relative [skills_host] dirs
+    are resolved against [home] too; those that do not [exists] are
+    dropped. *)
+
+val skill_binds : Policy.t -> Policy.agent -> (string * string) list
+(** (host dir, cage dir) of an agent's resolved extra skill dirs. *)
 
 val session_dir : opts -> string
 (** Where this session's etc/, run/, job.sh and job.id live. *)

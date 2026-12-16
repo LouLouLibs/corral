@@ -185,6 +185,10 @@ type agent = {
   sync_files : string list;
       (* Symlinks only: files the agent replaces atomically — copied in
          from the state namespace at boot, copied back on change *)
+  skills_host : string list;
+      (* Container backends, auth = Bind: more host skill dirs (relative
+         to $HOME; absolute once [Apptainer.with_host_configs] resolved
+         them, keeping only those that exist). *)
   config_host : string option;
       (* Host config dir ($HOME/<config_dir>), resolved by the launcher
          from $HOME when auth = Bind (None otherwise). Not a contract
@@ -582,6 +586,8 @@ let parse_agent j =
     state_files = in_field "stateFiles" string_list j;
     home_state_files = in_field "homeStateFiles" string_list j;
     sync_files = in_field_or "syncFiles" [] string_list j;
+    skills_host =
+      in_field_or "skillsHost" (if preset = "codex" then [ ".codex/skills" ] else []) string_list j;
     (* configHost is launcher-injected, absent from the contract — default
        None so parsing a plain microvm.ncl export still succeeds. *)
     config_host =
@@ -954,6 +960,7 @@ let json_of_agent (a : agent) =
       "stateFiles", json_of_string_list a.state_files;
       "homeStateFiles", json_of_string_list a.home_state_files;
       "syncFiles", json_of_string_list a.sync_files;
+      "skillsHost", json_of_string_list a.skills_host;
       "configHost", json_of_opt_str a.config_host;
     ]
 

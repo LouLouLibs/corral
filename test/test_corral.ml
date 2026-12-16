@@ -1892,6 +1892,7 @@ let codex_agent : Policy.agent =
     state_files = [];
     home_state_files = [];
     sync_files = [];
+    skills_host = [ ".codex/skills" ];
     config_host = None;
   }
 

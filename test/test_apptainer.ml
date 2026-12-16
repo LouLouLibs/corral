@@ -449,7 +449,21 @@ let test_skills () =
   let init = Apptainer.init_script (policy ()) in
   bash_n "init with skills" init;
   check "init installs staged skills" (contains "/etc/corral/skills" init && contains "sk=\"$config_dir/skills\"" init);
-  check "skills kept out of the host-link loop" (contains "'skills'" init)
+  check "skills kept out of the host-link loop" (contains "'skills'" init);
+  (* skillsHost: codex's ~/.codex/skills by default, bound and linked. *)
+  let p = policy () in
+  let codex = { p.agent with preset = "codex"; name = "codex"; command = "codex"; config_dir = ".config/codex";
+                skills_host = [ ".codex/skills"; ".nope/skills" ] } in
+  let pb = { p with auth = Policy.Bind; extra_agents = [ codex ] } in
+  let r = Apptainer.with_host_configs ~exists:(fun d -> d = "/home/alice/.codex/skills") ~home:"/home/alice" pb in
+  let rc = List.find (fun (a : Policy.agent) -> a.name = "codex") (Policy.agents r) in
+  check "skillsHost resolved, missing dropped" (rc.skills_host = [ "/home/alice/.codex/skills" ]);
+  check "skill dir bound read-only"
+    (List.exists
+       (fun (b : Apptainer.bind) -> b.src = "/home/alice/.codex/skills" && b.dst = "/var/lib/corral-skills/codex/0" && b.ro)
+       (Apptainer.binds ~session:"/s" r (opts ())));
+  check "and linked by init" (contains "'/var/lib/corral-skills/codex/0'" (Apptainer.init_script r));
+  check "not without bind" (Apptainer.skill_binds { p with auth = Policy.Ephemeral } rc = [])
 
 let test_gitconfig () =
   let g = Apptainer.gitconfig (policy ()) in

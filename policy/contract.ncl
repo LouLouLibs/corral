@@ -604,5 +604,13 @@
     # /login (Remote Control, connectors), whose refresh-token rotation
     # can't log the host out because it is a separate token family.
     syncFiles | Array String | default = [],
+
+    # Container backends (Apptainer, Docker), auth = 'bind only: more host
+    # dirs of skills, RELATIVE to $HOME, bound read-only into the cage and
+    # linked into ~/<configDir>/skills next to the config dir's own skills
+    # and corral's. Missing dirs are skipped. codex keeps user skills in
+    # ~/.codex/skills even when CODEX_HOME points elsewhere.
+    skillsHost | Array String
+      | default = preset |> match { 'claude => [], 'codex => [".codex/skills"] },
   },
 }

@@ -323,6 +323,9 @@ type agent = {
   state_files : string list;
   home_state_files : string list;
   sync_files : string list;
+  skills_host : string list;
+      (** Container backends, [auth = Bind]: more host skill dirs
+          ([skillsHost]; relative to [$HOME] until resolved). *)
   config_host : string option;
       (** Host config dir ([$HOME/<config_dir>]), resolved by the
           launcher from [$HOME] when [auth = Bind] ([None] otherwise).

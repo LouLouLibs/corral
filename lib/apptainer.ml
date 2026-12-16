@@ -99,6 +99,15 @@ let julia_in_tools (p : Policy.t) =
 
 (* --- binds --------------------------------------------------------- *)
 
+(* An agent's extra host skill dirs (skillsHost, resolved), each bound
+   read-only at /var/lib/corral-skills/<agent>/<i>. *)
+let skill_binds (p : Policy.t) (a : Policy.agent) =
+  if p.auth <> Policy.Bind then []
+  else
+    List.mapi
+      (fun i src -> (src, Printf.sprintf "/var/lib/corral-skills/%s/%d" a.name i))
+      (List.filter (fun d -> not (Filename.is_relative d)) a.skills_host)
+
 let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
   let s = match session with Some s -> s | None -> session_dir o in
   let work_ro = p.work.default = Policy.Ro in
@@ -137,6 +146,9 @@ let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
           | Some h -> Some { src = h; dst = a.config_guest; ro = true }
           | None -> None)
         (Policy.agents p)
+      @ List.concat_map
+          (fun a -> List.map (fun (src, dst) -> { src; dst; ro = true }) (skill_binds p a))
+          (Policy.agents p)
   in
   let etc_binds =
     [ { src = s ^ "/etc"; dst = etc; ro = true } ]
@@ -290,13 +302,20 @@ let gitconfig (p : Policy.t) =
 
 let words l = String.concat " " (List.map q l)
 
-let with_host_configs ~home (p : Policy.t) : Policy.t =
+let with_host_configs ?(exists = Sys.file_exists) ~home (p : Policy.t) : Policy.t =
   if p.auth <> Policy.Bind || home = "" then p
   else
     let set (a : Policy.agent) =
-      match a.config_host with
-      | Some _ -> a
-      | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
+      let a =
+        match a.config_host with
+        | Some _ -> a
+        | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
+      in
+      let skills_host =
+        List.filter exists
+          (List.map (fun d -> if Filename.is_relative d then Filename.concat home d else d) a.skills_host)
+      in
+      { a with skills_host }
     in
     { p with agent = set p.agent; extra_agents = List.map set p.extra_agents }
 
@@ -386,14 +405,16 @@ done
 [ -L "$sk" ] && rm -f "$sk"
 mkdir -p "$sk"
 for e in "$sk"/*; do [ -L "$e" ] && rm -f "$e"; done
-if [ -d "$ro_bind/skills" ]; then
-  for e in "$ro_bind"/skills/*; do [ -e "$e" ] && ln -sfn "$e" "$sk/$(basename "$e")"; done
-fi
+for src in "$ro_bind/skills" %s; do
+  [ -d "$src" ] || continue
+  for e in "$src"/*; do [ -e "$e" ] && ln -sfn "$e" "$sk/$(basename "$e")"; done
+done
 for d in %s/*/; do
   [ -f "$d/SKILL.md" ] || continue
   n="$(basename "$d")"; rm -rf "${sk:?}/$n"; cp -r "$d" "$sk/$n"; chmod -R u+w "$sk/$n"
 done
 |}
+       (words (List.map snd (skill_binds p a)))
        (q (etc ^ "/skills")));
   add
     {|out="$config_dir/$instructions"

@@ -115,7 +115,13 @@ let prepare_host_paths (p : Policy.t) : Policy.t =
                  Util.copy_file ~perm:0o600 src dst)
              a.home_state_files
        | None -> ());
-      { a with config_host = Some config_host }
+      (* Extra host skill dirs (container backends): absolute, and only
+         those that exist, so their binds cannot fail. *)
+      let skills_host =
+        List.filter Sys.file_exists
+          (List.map (fun d -> if Filename.is_relative d then home ^ "/" ^ d else d) a.skills_host)
+      in
+      { a with config_host = Some config_host; skills_host }
     in
     {
       p with

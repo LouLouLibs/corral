@@ -132,6 +132,7 @@ let default_policy ~project =
           state_files = [ "history.jsonl" ];
           home_state_files = [ ".claude.json" ];
           sync_files = [];
+          skills_host = [];
           config_host = None;
         };
       (* The built-in default is a single-agent, unmultiplexed session —
