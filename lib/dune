@@ -20,3 +20,23 @@
    %{targets}
    (system
     "rev=\"${CORRAL_REV:-}\"; if [ -z \"$rev\" ]; then rev=$(git rev-parse --short HEAD 2>/dev/null) && { git diff --quiet HEAD 2>/dev/null || rev=\"$rev-dirty\"; }; fi; printf 'let version = \"%s\"\\nlet rev = \"%s\"\\n' \"$(tr -d '[:space:]' < %{version})\" \"${rev:-unknown}\""))))
+
+; The inside skills (skills/corral-inside-*/SKILL.md), compiled in: the
+; launcher installs the backend's one for every agent in the cage.
+(rule
+ (targets skills_data.ml)
+ (deps
+  (:apptainer ../skills/corral-inside-apptainer/SKILL.md)
+  (:docker ../skills/corral-inside-docker/SKILL.md)
+  (:microvm ../skills/corral-inside-microvm/SKILL.md))
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "let inside_apptainer = {corral_skill|")
+    (cat %{apptainer})
+    (echo "|corral_skill}\nlet inside_docker = {corral_skill|")
+    (cat %{docker})
+    (echo "|corral_skill}\nlet inside_microvm = {corral_skill|")
+    (cat %{microvm})
+    (echo "|corral_skill}\n")))))

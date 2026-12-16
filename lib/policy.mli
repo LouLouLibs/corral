@@ -148,6 +148,16 @@ type image_store = {
 
 val no_image_store : image_store
 
+(** [apptainer.panes]: rex panes and the agent bus (docs/dev/panes.md). *)
+type panes = {
+  enable : bool;
+      (** Stage [corral-pane] and the agents' hooks in the cage, and start
+          a pane broker when [corral apptainer shell] runs in rex. *)
+  max_panes : int;  (** Panes the broker keeps open at once. *)
+}
+
+val no_panes : panes
+
 (** Site settings for the Apptainer backend ([corral apptainer]);
     the microVM launcher ignores them. Command-line flags override each
     of them; [site_env] is exported after the policy's [env], and
@@ -169,6 +179,7 @@ type apptainer = {
   site_env : (string * string) list;
   build : image_build;
   store : image_store;
+  panes : panes;
 }
 
 val no_apptainer : apptainer
@@ -312,6 +323,9 @@ type agent = {
   state_files : string list;
   home_state_files : string list;
   sync_files : string list;
+  skills_host : string list;
+      (** Container backends, [auth = Bind]: more host skill dirs
+          ([skillsHost]; relative to [$HOME] until resolved). *)
   config_host : string option;
       (** Host config dir ([$HOME/<config_dir>]), resolved by the
           launcher from [$HOME] when [auth = Bind] ([None] otherwise).

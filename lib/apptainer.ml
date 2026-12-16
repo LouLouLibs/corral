@@ -99,6 +99,17 @@ let julia_in_tools (p : Policy.t) =
 
 (* --- binds --------------------------------------------------------- *)
 
+(* An agent's extra host skills (skillsHost, resolved to one path per
+   skill), each bound read-only at /var/lib/corral-skills/<agent>/<name>. *)
+let skills_mount (a : Policy.agent) = "/var/lib/corral-skills/" ^ a.name
+
+let skill_binds (p : Policy.t) (a : Policy.agent) =
+  if p.auth <> Policy.Bind then []
+  else
+    List.map
+      (fun src -> (src, skills_mount a ^ "/" ^ Filename.basename src))
+      (List.filter (fun d -> not (Filename.is_relative d)) a.skills_host)
+
 let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
   let s = match session with Some s -> s | None -> session_dir o in
   let work_ro = p.work.default = Policy.Ro in
@@ -137,6 +148,9 @@ let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
           | Some h -> Some { src = h; dst = a.config_guest; ro = true }
           | None -> None)
         (Policy.agents p)
+      @ List.concat_map
+          (fun a -> List.map (fun (src, dst) -> { src; dst; ro = true }) (skill_binds p a))
+          (Policy.agents p)
   in
   let etc_binds =
     [ { src = s ^ "/etc"; dst = etc; ro = true } ]
@@ -151,7 +165,17 @@ let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
   (* Always bound: the ready marker lives here, and when fenced the
      egress socket too. *)
   let run = [ { src = s ^ "/run"; dst = run_dir; ro = false } ] in
-  (work :: carve) @ hidden @ inputs @ shares @ configs @ etc_binds @ run
+  (* The agent bus and the pane mailbox (docs/dev/panes.md): mounts of
+     their own, after /run/corral, so the cage cannot swap them for links.
+     Same paths as Panes.mounts. *)
+  let panes =
+    if not p.apptainer.panes.enable then []
+    else
+      [ { src = s ^ "/mbox/req"; dst = run_dir ^ "/panes/req"; ro = false };
+        { src = s ^ "/mbox/rep"; dst = run_dir ^ "/panes/rep"; ro = false };
+        { src = s ^ "/bus"; dst = run_dir ^ "/bus"; ro = false } ]
+  in
+  (work :: carve) @ hidden @ inputs @ shares @ configs @ etc_binds @ run @ panes
   @ o.extra_binds
 
 let bind_flag b =
@@ -166,6 +190,9 @@ let profile ?(extra_env = []) (p : Policy.t) =
   add "# Sourced by every login shell and by init.sh before startup commands.\n";
   (* bin/ first: its shims must shadow the image's own binaries. *)
   add (Printf.sprintf "export PATH=%s:/bin:/usr/bin\n" bin_dir);
+  (* The agent bus address: the rex pane, else this shell. *)
+  if p.apptainer.panes.enable then
+    add "export CORRAL_AGENT=\"${CORRAL_AGENT:-a$RANDOM$RANDOM$RANDOM}\"\n";
   add (Printf.sprintf "export GIT_CONFIG_SYSTEM=%s/gitconfig\n" etc);
   if fenced p then begin
     let url = Printf.sprintf "http://127.0.0.1:%d" proxy_port in
@@ -223,15 +250,29 @@ let exec_real command args =
    /dev without /dev/full, and past that bwrap cannot remount /. Turn the
    in-process sandbox off and keep the approval prompts; the cage is the
    boundary. *)
-let bare_flags (a : Policy.agent) =
+let claude_settings_path = etc ^ "/claude-settings.json"
+
+(* jq -s over [user's hooks.json; corral's]: drop the user's entries that
+   run corral-pane hook (an older corral's), then add corral's. *)
+let codex_hooks_merge =
+  {|.[0] as $u | .[1] as $c
+| ($u.hooks // {} | with_entries(.value |= map(select(tostring | contains("corral-pane hook") | not)))
+   | with_entries(select(.value | length > 0))) as $kept
+| $u + {hooks: (reduce ($c.hooks | to_entries[]) as $e ($kept; .[$e.key] = ((.[$e.key] // []) + $e.value)))}|}
+let codex_hooks_path = etc ^ "/codex-hooks.json"
+
+(* With the agent bus (apptainer.panes), claude also loads the bus hooks
+   from a settings file of corral's; the user's own settings still apply. *)
+let bare_flags (p : Policy.t) (a : Policy.agent) =
   match a.preset with
   | "codex" -> [ "-c"; "sandbox_mode=\"danger-full-access\"" ]
+  | "claude" when p.apptainer.panes.enable -> [ "--settings"; claude_settings_path ]
   | _ -> []
 
 let wrappers (p : Policy.t) =
   List.filter_map
     (fun (a : Policy.agent) ->
-      match bare_flags a with
+      match bare_flags p a with
       | [] -> None
       | fl -> Some (a.command, exec_real a.command fl))
     (Policy.agents p)
@@ -263,13 +304,37 @@ let gitconfig (p : Policy.t) =
 
 let words l = String.concat " " (List.map q l)
 
-let with_host_configs ~home (p : Policy.t) : Policy.t =
+(* The skills in the host dirs [dirs]: one path per skill (an entry that
+   is, or links to, a directory), first name wins. A path may be a link:
+   its bind follows it, so a skill that links outside its dir still
+   arrives whole. *)
+let skill_entries ?(list_dir = fun d -> try Array.to_list (Sys.readdir d) with Sys_error _ -> [])
+    ?(is_dir = fun p -> try Sys.is_directory p with Sys_error _ -> false) dirs =
+  let seen = Hashtbl.create 8 in
+  List.concat_map
+    (fun d ->
+      List.filter_map
+        (fun n ->
+          let path = Filename.concat d n in
+          if n = "" || n.[0] = '.' || Hashtbl.mem seen n || not (is_dir path) then None
+          else (Hashtbl.add seen n (); Some path))
+        (List.sort compare (list_dir d)))
+    dirs
+
+let with_host_configs ?list_dir ?is_dir ~home (p : Policy.t) : Policy.t =
   if p.auth <> Policy.Bind || home = "" then p
   else
     let set (a : Policy.agent) =
-      match a.config_host with
-      | Some _ -> a
-      | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
+      let a =
+        match a.config_host with
+        | Some _ -> a
+        | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
+      in
+      let skills_host =
+        skill_entries ?list_dir ?is_dir
+          (List.map (fun d -> if Filename.is_relative d then Filename.concat home d else d) a.skills_host)
+      in
+      { a with skills_host }
     in
     { p with agent = set p.agent; extra_agents = List.map set p.extra_agents }
 
@@ -284,6 +349,22 @@ let agent_init (p : Policy.t) (a : Policy.agent) =
     (Printf.sprintf "staged=%s\n"
        (q (Printf.sprintf "%s/instructions/%s/%s" etc a.name a.instructions_file)));
   add "mkdir -p \"$config_dir\"\n";
+  (* The agent bus's codex hooks, merged into the cage-owned CODEX_HOME's
+     hooks.json: the user's own entries are kept, corral's replaced. *)
+  if p.apptainer.panes.enable && a.preset = "codex" then
+    add
+      (Printf.sprintf
+         {|f="$config_dir/hooks.json"
+if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+  echo "== $f is not a regular file: codex gets no agent-bus hooks" >> "$log"
+elif [ -f "$f" ]; then
+  if jq -s %s "$f" %s > "$f.corral" 2>>"$log"; then mv "$f.corral" "$f"; else
+    rm -f "$f.corral"; echo "== $f: could not merge the agent-bus hooks" >> "$log"; fi
+else
+  install -m 600 %s "$f"
+fi
+|}
+         (q codex_hooks_merge) codex_hooks_path codex_hooks_path);
   let bind = p.auth = Policy.Bind in
   (match a.config_mode with
    | Policy.Writable ->
@@ -300,7 +381,7 @@ let agent_init (p : Policy.t) (a : Policy.agent) =
    | Policy.Symlinks ->
        (* Link every top-level entry of the RO bind, except what must be
           a real (writable, persistent) path here. *)
-       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file ] in
+       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file; "skills" ] in
        if bind then begin
          add (Printf.sprintf "keep=(%s)\n" (words keep));
          add
@@ -333,6 +414,27 @@ done
          (fun f ->
            add (Printf.sprintf "[ -L \"$config_dir\"/%s ] && rm -f \"$config_dir\"/%s\n" (q f) (q f)))
          a.sync_files);
+  (* Skills: a real dir in the agent's config, holding links to the
+     user's own (the host's <configDir>/skills, when bound) and a copy of
+     what corral staged (the backend's inside skill). Rebuilt each start:
+     a skill the host dropped goes, one the cage made itself stays. *)
+  add
+    (Printf.sprintf
+       {|sk="$config_dir/skills"
+[ -L "$sk" ] && rm -f "$sk"
+mkdir -p "$sk"
+for e in "$sk"/*; do [ -L "$e" ] && rm -f "$e"; done
+for src in "$ro_bind/skills" %s; do
+  [ -d "$src" ] || continue
+  for e in "$src"/*; do [ -e "$e" ] && ln -sfn "$e" "$sk/$(basename "$e")"; done
+done
+for d in %s/*/; do
+  [ -f "$d/SKILL.md" ] || continue
+  n="$(basename "$d")"; rm -rf "${sk:?}/$n"; cp -r "$d" "$sk/$n"; chmod -R u+w "$sk/$n"
+done
+|}
+       (if skill_binds p a = [] then "" else q (skills_mount a))
+       (q (etc ^ "/skills")));
   add
     {|out="$config_dir/$instructions"
 rm -f "$out"
@@ -496,13 +598,14 @@ let job_script ?is_file (p : Policy.t) o =
    XDG_*_HOME, ... pointing at host paths that are not mounted) leaks into
    the cage; the login shell's profile.sh sets what the cage needs. TERM
    survives --cleanenv; COLORTERM does not, so pass it on. *)
-let shell_command ~instance =
+let shell_command ?(env = []) ~instance () =
   let colorterm =
     match Sys.getenv_opt "COLORTERM" with
     | Some v when v <> "" -> [ "--env"; "COLORTERM=" ^ v ]
     | _ -> []
   in
   [ "apptainer"; "exec"; "--cleanenv" ] @ colorterm
+  @ List.concat_map (fun (k, v) -> [ "--env"; k ^ "=" ^ v ]) env
   @ [ "--pwd"; "/work"; "instance://" ^ instance; "/bin/bash"; "-l" ]
 
 (* --- the image's manifest (#22) ------------------------------------- *)
