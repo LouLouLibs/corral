@@ -173,10 +173,7 @@ let test_wrappers () =
   let w = Apptainer.wrappers p in
   let get n = match List.assoc_opt n w with Some s -> s | None -> failwith ("no wrapper " ^ n) in
   List.iter (fun (n, s) -> bash_n n s) w;
-  check "names" (List.map fst w = [ "agent-run"; "claude-run"; "codex"; "codex-run" ]);
-  check "claude-run flags" (contains "'--dangerously-skip-permissions' \"$@\"" (get "claude-run"));
-  check "agent-run = default agent" (get "agent-run" = get "claude-run");
-  check "codex-run flags" (contains "'--dangerously-bypass-approvals-and-sandbox'" (get "codex-run"));
+  check "names" (List.map fst w = [ "codex" ]);
   check "bare codex: sandbox off" (contains "sandbox_mode=\"danger-full-access\"" (get "codex"));
   check "bare codex: prompts kept" (not (contains "bypass" (get "codex")));
   check "shim skips bin/" (contains "PATH=/bin:/usr/bin command -v 'codex'" (get "codex"));

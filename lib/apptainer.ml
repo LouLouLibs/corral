@@ -229,16 +229,12 @@ let bare_flags (a : Policy.agent) =
   | _ -> []
 
 let wrappers (p : Policy.t) =
-  let agents = Policy.agents p in
-  let run (a : Policy.agent) = exec_real a.command a.flags in
-  List.map (fun (a : Policy.agent) -> (a.name ^ "-run", run a)) agents
-  @ [ ("agent-run", run p.agent) ]
-  @ List.filter_map
-      (fun (a : Policy.agent) ->
-        match bare_flags a with
-        | [] -> None
-        | fl -> Some (a.command, exec_real a.command fl))
-      agents
+  List.filter_map
+    (fun (a : Policy.agent) ->
+      match bare_flags a with
+      | [] -> None
+      | fl -> Some (a.command, exec_real a.command fl))
+    (Policy.agents p)
   |> List.sort_uniq (fun (x, _) (y, _) -> compare x y)
 
 (* --- gitconfig ------------------------------------------------------- *)

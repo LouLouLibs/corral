@@ -92,13 +92,10 @@ val bin_dir : string
 (** [/etc/corral/bin], first on the cage's [PATH]. *)
 
 val wrappers : Policy.t -> (string * string) list
-(** Executables staged in {!bin_dir}, as (file name, script): one
-    [<name>-run] per agent and [agent-run] for the session default, each
-    running the agent with its policy [flags] (prompts off), as in the
-    microVM guest; plus a shim named like a bare agent command when the
-    agent needs flags to start in the cage at all (codex: its own
-    bubblewrap sandbox cannot nest in Apptainer's, so the shim turns it
-    off and keeps the approval prompts). *)
+(** Shims staged in {!bin_dir}, as (file name, script), named like a bare
+    agent command that needs flags to start in the cage at all. codex:
+    its own bubblewrap sandbox cannot nest in Apptainer's, so the shim
+    turns it off and keeps the approval prompts. *)
 
 val init_script : Policy.t -> string
 (** Main process of the instance ([/etc/corral/init.sh]): starts
