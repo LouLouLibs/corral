@@ -88,6 +88,15 @@ val gitconfig : Policy.t -> string
 (** The cage's system gitconfig: identity, [safe.directory], and the
     [allowedGithubOrgs] rewrites — same text as the microVM guest's. *)
 
+val bin_dir : string
+(** [/etc/corral/bin], first on the cage's [PATH]. *)
+
+val wrappers : Policy.t -> (string * string) list
+(** Shims staged in {!bin_dir}, as (file name, script), named like a bare
+    agent command that needs flags to start in the cage at all. codex:
+    its own bubblewrap sandbox cannot nest in Apptainer's, so the shim
+    turns it off and keeps the approval prompts. *)
+
 val init_script : Policy.t -> string
 (** Main process of the instance ([/etc/corral/init.sh]): starts
     the in-cage egress relay, builds each agent's config dir in [$HOME],

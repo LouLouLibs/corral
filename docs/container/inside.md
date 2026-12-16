@@ -1,7 +1,7 @@
 # Inside the container
 
 The cage aims to look like the microVM guest from the inside: the project at
-`/work`, the policy's tools on `PATH`, `claude-run` and `codex-run`, the
+`/work`, the policy's tools on `PATH`, `claude` and `codex`, the
 same env and secrets, and an egress allowlist. This page lists where it
 comes from and where it differs.
 
@@ -18,11 +18,25 @@ comes from and where it differs.
 | `secrets` (`'proxy`) | read by the host-side proxy only; shadowed in the cage |
 | `git` | `/etc/corral/gitconfig` (identity, `allowedGithubOrgs` rewrites) |
 | `auth = 'bind`, agent profiles | config dir bound read-only; `~/<configDir>` built from it as in the guest |
+| `agent`, `extraAgents` | the agents on `PATH`; see [Agents](#agents) |
 | `resources` | `--cpus-per-task`, `--mem` |
 | `startup.commands` | run in `/work` before the session is marked ready |
 | `guest.hostname`, `guest.username` | `--hostname`, `$HOME=/home/<username>` |
 | `agentInstructions` | the agent's instructions file, with a preamble that describes the container (not a microVM) |
 | `apptainer` | the [host settings](running.md#host-settings-the-apptainer-section); not visible inside |
+
+## Agents
+
+Run the agents as `claude` and `codex`. The microVM's `<name>-run` wrappers
+are not made in the cage.
+
+`codex` is a shim in `/etc/corral/bin`, which comes first on `PATH`.
+codex's own sandbox (bubblewrap) cannot nest inside Apptainer's:
+`--containall` leaves `/dev` without `/dev/full`, and past that bwrap
+cannot remount `/`. Without the shim, codex fails at start with
+`bwrap: Can't open source /dev/full`. The shim adds
+`-c sandbox_mode="danger-full-access"`. That turns codex's in-process
+sandbox off and keeps its approval prompts, since the cage is the boundary.
 
 ## Egress
 
