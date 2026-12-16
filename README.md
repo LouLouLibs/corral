@@ -79,7 +79,7 @@ Inside the guest: `claude-run` / `codex-run` start an agent prompts-off (the VM 
 
 - **[The docs site](https://louloulibs.github.io/corral/)** — guide, CLI and policy reference, credentials, connectors. Sources in [`docs/`](docs/) (start at [`docs/getting-started.md`](docs/getting-started.md) for the microVM, [`docs/container/index.md`](docs/container/index.md) for the container); `scripts/docs-site.sh preview` serves it locally.
 - **[`policy/contract.ncl`](policy/contract.ncl)** — the policy contract, the source of truth for every field (shares, egress, secrets, tools, the `agent` profile, resources, git identity…).
-- **[`skills/`](skills/)** — agent skills: [`corral-host`](skills/corral-host/SKILL.md) (running and managing sessions from the host) and [`corral-inside`](skills/corral-inside/SKILL.md) (working inside a cage: mounts, egress, `corral-pane`). Copy or link them into `~/.claude/skills/`.
+- **[`skills/`](skills/)** — agent skills, one per backend and side: on the host [`corral-microvm`](skills/corral-microvm/SKILL.md), [`corral-apptainer`](skills/corral-apptainer/SKILL.md), [`corral-docker`](skills/corral-docker/SKILL.md), plus [`corral-policy`](skills/corral-policy/SKILL.md); inside [`corral-inside-microvm`](skills/corral-inside-microvm/SKILL.md), [`corral-inside-apptainer`](skills/corral-inside-apptainer/SKILL.md), [`corral-inside-docker`](skills/corral-inside-docker/SKILL.md). Copy or link the ones you need into `~/.claude/skills/`.
 - **[`CLAUDE.md`](CLAUDE.md)** — repo orientation, build/test commands, the mandatory e2e rule.
 
 ## Architecture / the stack
