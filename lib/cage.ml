@@ -225,7 +225,7 @@ let live st = List.mem st.state [ "RUNNING"; "PENDING"; "CONFIGURING"; "COMPLETI
 let shell_argv ~tty c =
   match c.backend with
   | Apptainer -> (
-      let inner = Apptainer.shell_command ~instance:c.instance in
+      let inner = Apptainer.shell_command ~instance:c.instance () in
       match c.job_id with
       | Some id when id <> "none" -> [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
       | _ -> inner)

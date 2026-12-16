@@ -51,11 +51,20 @@ val fenced : Policy.t -> bool
 val home : Policy.t -> string
 (** [/home/<guest.username>] — needs a resolved policy. *)
 
-val with_host_configs : home:string -> Policy.t -> Policy.t
+val skill_entries :
+  ?list_dir:(string -> string list) -> ?is_dir:(string -> bool) -> string list -> string list
+(** One host path per skill in the given dirs (first name wins). *)
+
+val with_host_configs :
+  ?list_dir:(string -> string list) -> ?is_dir:(string -> bool) -> home:string -> Policy.t -> Policy.t
 (** For [auth = bind]: each agent's [config_host] as [home/<config_dir>],
     unless already set, without touching the disk ([--print]). The
     staging path uses [Boot.prepare_host_paths], which also creates the
-    directories so their binds do not fail. *)
+    directories so their binds do not fail. Relative [skills_host] dirs
+    are resolved against [home] too, then expanded by [skill_entries]. *)
+
+val skill_binds : Policy.t -> Policy.agent -> (string * string) list
+(** (host dir, cage dir) of an agent's resolved extra skill dirs. *)
 
 val session_dir : opts -> string
 (** Where this session's etc/, run/, job.sh and job.id live. *)
@@ -91,6 +100,19 @@ val gitconfig : Policy.t -> string
 val bin_dir : string
 (** [/etc/corral/bin], first on the cage's [PATH]. *)
 
+val claude_settings_path : string
+(** [/etc/corral/claude-settings.json]: the agent bus's hooks, which the
+    [claude] shim loads with [--settings] when [apptainer.panes.enable]. *)
+
+val codex_hooks_merge : string
+(** The jq program ([jq -s] over the user's hooks.json and corral's) that
+    [init.sh] uses to add the bus hooks to codex's: corral's old entries
+    out, the user's kept. *)
+
+val codex_hooks_path : string
+(** [/etc/corral/codex-hooks.json]: copied by [init.sh] into codex's
+    [CODEX_HOME/hooks.json], unless a hooks.json not of corral's is there. *)
+
 val wrappers : Policy.t -> (string * string) list
 (** Shims staged in {!bin_dir}, as (file name, script), named like a bare
     agent command that needs flags to start in the cage at all. codex:
@@ -109,7 +131,7 @@ val job_script : ?is_file:(string -> bool) -> Policy.t -> opts -> string
     unchanged under [srun --overlap] in an existing allocation, where the
     header is ignored. *)
 
-val shell_command : instance:string -> string list
+val shell_command : ?env:(string * string) list -> instance:string -> unit -> string list
 (** argv that opens a login shell in the running instance (run on the
     job's node, e.g. via [srun --overlap --jobid <id> --pty]). *)
 

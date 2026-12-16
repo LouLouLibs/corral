@@ -340,6 +340,15 @@
       # before --env. For values only this host needs, e.g. a Julia depot
       # it provides after /work/.julia.
       env | { _ : String } | default = {},
+      # Rex panes and the agent bus (docs/dev/panes.md). `corral-pane` in
+      # the cage: agents message each other (delivered by claude/codex
+      # hooks), and open rex panes holding shells in this cage. Panes need
+      # `corral apptainer shell` run from rex: a broker on that host
+      # serves them, and types only into the panes it opened.
+      panes | {
+        enable | Bool | default = false,
+        maxPanes | Number | default = 8,
+      } | default = {},
       # How `corral apptainer build` makes `image` from this policy: Nix
       # builds mkImage (the policy's JSON in $CORRAL_IMAGE_POLICY_JSON), Apptainer
       # turns the archive into a SIF, which replaces `image`.
@@ -595,5 +604,13 @@
     # /login (Remote Control, connectors), whose refresh-token rotation
     # can't log the host out because it is a separate token family.
     syncFiles | Array String | default = [],
+
+    # Container backends (Apptainer, Docker), auth = 'bind only: more host
+    # dirs of skills, RELATIVE to $HOME, bound read-only into the cage and
+    # linked into ~/<configDir>/skills next to the config dir's own skills
+    # and corral's. Missing dirs are skipped. codex keeps user skills in
+    # ~/.codex/skills even when CODEX_HOME points elsewhere.
+    skillsHost | Array String
+      | default = preset |> match { 'claude => [], 'codex => [".codex/skills"] },
   },
 }

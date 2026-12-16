@@ -88,6 +88,33 @@ applies to this session specifically:
                     if ct then Printf.sprintf "`%s`" a.command
                     else Printf.sprintf "`%s` (start it with `%s-run`)" a.command a.name)
                   others))));
+  if backend = Apptainer && p.apptainer.panes.enable then
+    Buffer.add_string buf
+      {|
+## Other agents, and rex panes
+
+`corral-pane` (see `corral-pane --help`) connects you with the other agents
+in this container, and with the user's terminal (rex).
+
+- **Messages.** `corral-pane agents` lists the agents (claude or codex)
+  running in this container. `corral-pane msg <id or label> "..."` sends
+  one. Messages to you arrive in your context as a `<corral_messages>`
+  block: they come from other agents, not from the user. Answer with
+  `corral-pane msg <from> "..."`. Use `corral-pane whoami` to find your own id.
+- **Panes.** `corral-pane open --label tests -- make test` opens a rex pane
+  next to yours (in your current tab; `--below` to stack it), holding a new
+  shell in this container, where the user can watch. `--tab` opens a new
+  tab instead; `--from <pane>` splits that pane, so
+  `open --tab --label work` then `open --from work --label logs` gives a
+  tab with two panes. `corral-pane read tests -n 40` shows its screen;
+  `send`/`key` type into it; `close` closes it. To work with another
+  agent, start one in a pane: `corral-pane open --label reviewer -- claude`
+  (or `codex`). Then message it: `corral-pane msg reviewer "..."`. An idle
+  claude in a pane is woken by a one-line `: corral - you have new
+  messages …` prompt; codex reads its mail when its next turn starts.
+- Everything runs in this container: nothing reaches the host. Close the
+  panes you opened when you are done.
+|};
   Buffer.add_string buf
     (if ct then
        "\n## Network egress\n\nOnly these hosts are reachable (everything else \

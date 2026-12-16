@@ -91,6 +91,10 @@ type image_store = {
 let no_image_store =
   { s_url = None; s_endpoint = None; s_name = None; s_id = None; s_credentials = None }
 
+type panes = { enable : bool; max_panes : int }
+
+let no_panes = { enable = false; max_panes = 8 }
+
 type apptainer = {
   image : string option;
   account : string option;
@@ -104,12 +108,13 @@ type apptainer = {
   site_env : (string * string) list;
   build : image_build;
   store : image_store;
+  panes : panes;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
     exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [];
-    build = default_image_build; store = no_image_store }
+    build = default_image_build; store = no_image_store; panes = no_panes }
 
 type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
 type docker_user = User_auto | User_host | User_root
@@ -180,6 +185,10 @@ type agent = {
   sync_files : string list;
       (* Symlinks only: files the agent replaces atomically — copied in
          from the state namespace at boot, copied back on change *)
+  skills_host : string list;
+      (* Container backends, auth = Bind: more host skill dirs (relative
+         to $HOME; absolute once [Apptainer.with_host_configs] resolved
+         them, keeping only those that exist). *)
   config_host : string option;
       (* Host config dir ($HOME/<config_dir>), resolved by the launcher
          from $HOME when auth = Bind (None otherwise). Not a contract
@@ -488,6 +497,10 @@ let parse_image_store j =
     name;
   { s_url = url; s_endpoint = str "endpoint"; s_name = name; s_id = str "id"; s_credentials = creds }
 
+let parse_panes j =
+  { enable = in_field_or "enable" false must_bool j;
+    max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j }
+
 let parse_apptainer j =
   let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
   {
@@ -505,6 +518,7 @@ let parse_apptainer j =
     site_env = in_field_or "env" [] (parse_env_object "apptainer.env") j;
     build = in_field_or "build" default_image_build parse_image_build j;
     store = in_field_or "store" no_image_store parse_image_store j;
+    panes = in_field_or "panes" no_panes parse_panes j;
   }
 
 let parse_docker j =
@@ -572,6 +586,8 @@ let parse_agent j =
     state_files = in_field "stateFiles" string_list j;
     home_state_files = in_field "homeStateFiles" string_list j;
     sync_files = in_field_or "syncFiles" [] string_list j;
+    skills_host =
+      in_field_or "skillsHost" (if preset = "codex" then [ ".codex/skills" ] else []) string_list j;
     (* configHost is launcher-injected, absent from the contract — default
        None so parsing a plain microvm.ncl export still succeeds. *)
     config_host =
@@ -847,6 +863,7 @@ let json_of_apptainer (a : apptainer) =
                  "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
            a.binds);
       "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
+      "panes", `Assoc [ "enable", `Bool a.panes.enable; "maxPanes", `Int a.panes.max_panes ];
       "build",
       (let b = a.build in
        `Assoc
@@ -943,6 +960,7 @@ let json_of_agent (a : agent) =
       "stateFiles", json_of_string_list a.state_files;
       "homeStateFiles", json_of_string_list a.home_state_files;
       "syncFiles", json_of_string_list a.sync_files;
+      "skillsHost", json_of_string_list a.skills_host;
       "configHost", json_of_opt_str a.config_host;
     ]
 

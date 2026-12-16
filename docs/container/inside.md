@@ -38,6 +38,48 @@ cannot remount `/`. Without the shim, codex fails at start with
 `-c sandbox_mode="danger-full-access"`. That turns codex's in-process
 sandbox off and keeps its approval prompts, since the cage is the boundary.
 
+## Skills
+
+At start, every agent in the cage (claude and codex alike) gets the
+backend's inside skill, `corral-inside-apptainer` or
+`corral-inside-docker` (from `skills/` in the corral repo): what persists,
+how to diagnose a denied fetch, and how to use `corral-pane`. Corral stages
+it in `/etc/corral/skills/`, and `init.sh` copies it into
+`~/<configDir>/skills/`.
+
+That dir is rebuilt at each start. It also links the skills in the host's
+`~/<configDir>/skills` when the config is bound (`auth = 'bind`), so your
+own skills come along, read-only. A skill the cage writes there itself is
+kept. An agent's `skillsHost` adds more host dirs of skills (relative to
+`$HOME`; missing ones are skipped). Each skill in them is bound
+read-only on its own at `/var/lib/corral-skills/<agent>/<name>`, so a skill
+that is a link to somewhere else on the host still arrives. For codex it defaults to
+`[".codex/skills"]`, where codex keeps your skills even when `CODEX_HOME`
+points elsewhere.
+
+## Other agents and rex panes
+
+With `apptainer.panes.enable = true`, `corral-pane` in the cage lets agents
+message each other and open rex panes. `corral-pane --help` lists the
+commands; the agent's instructions file explains them.
+
+- **Messages:** `corral-pane msg <agent> "..."`. They are delivered into the
+  receiving agent's context by its hooks. For claude, the `claude` shim loads
+  `/etc/corral/claude-settings.json`. For codex, `init.sh` writes
+  `$CODEX_HOME/hooks.json` (your own entries there are kept), and codex
+  asks once to trust it. Codex gets its mail when a turn starts; claude
+  also after each tool call and before it stops.
+- **Panes:** `corral-pane open --label tests -- make test` opens a rex pane
+  next to the user's, holding a new shell in the cage. This needs
+  `corral apptainer shell` to have been run from rex: that starts a broker on
+  the rex host (log: `<state dir>/apptainer/panes/broker.log`). The broker
+  types only into panes it opened, each marked by a nonce in its `srun`.
+  An idle claude in such a pane is woken by a fixed one-line prompt that
+  bash would ignore (`: corral - you have new messages …`).
+
+How to use it from rex: [Running on Slurm](running.md#rex-panes-and-agents-talking-to-each-other).
+Design and limits: [docs/dev/panes.md](../dev/panes.md).
+
 ## Egress
 
 The cage runs with `--net --network none`: it has loopback and nothing else.

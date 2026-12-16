@@ -827,6 +827,29 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   List.iter
     (fun (name, script) -> Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ name) script)
     (Apptainer.wrappers p);
+  (* The backend's inside skill, installed for every agent by init.sh. *)
+  (let name, text = Skills.inside backend in
+   let dir = etc_dir ^ "/skills/" ^ name in
+   Util.mkdir_p ~perm:0o755 dir;
+   Util.write_file ~perm:0o644 (dir ^ "/SKILL.md") text);
+  (* The agent bus and rex panes (docs/dev/panes.md). *)
+  if p.apptainer.panes.enable then begin
+    Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.client_name) Panes.client_script;
+    Util.write_file ~perm:0o644 (etc_dir ^ "/claude-settings.json") Panes.claude_settings;
+    Util.write_file ~perm:0o644 (etc_dir ^ "/codex-hooks.json") Panes.codex_hooks;
+    (* Host dirs for the mailbox and bus mounts, and their mount points
+       in $S/run (cage-writable: whatever the cage left there, a link
+       included, is replaced by a real directory). *)
+    List.iter (fun d -> Util.mkdir_p ~perm:0o700 d) (Panes.host_dirs ~s);
+    List.iter
+      (fun d ->
+        (match Unix.lstat d with
+         | st when st.st_kind = Unix.S_DIR -> ()
+         | _ -> Unix.unlink d
+         | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+        Util.mkdir_p ~perm:0o700 d)
+      ((s ^ "/run/panes") :: Panes.mount_points ~s)
+  end;
   (* Home-state files (e.g. an agent's login state next to its config
      dir): seeded once from the host's $HOME, as the microVM launcher
      does; after that the cage's own copy persists in home/. *)
@@ -928,6 +951,8 @@ let do_apptainer args =
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
     | "shell" :: r -> mode := `Shell; parse r
     | "sessions" :: r -> mode := `Sessions; parse r
+    (* Started by `shell` itself, on the user's rex host. *)
+    | "panes-broker" :: "--pane" :: v :: r -> mode := `Panes_broker v; parse r
     | "build" :: r -> build := true; parse r
     | "push" :: r -> store_cmd := Some `Push; parse r
     | ("pull" | "images" as c) :: r ->
@@ -1108,6 +1133,39 @@ let do_apptainer args =
               @ (match !session with Some n -> [ "--session"; n ] | None -> [])
               @ [ "shell" ]))
   in
+  (* The pane broker (docs/dev/panes.md) runs on this host, the user's
+     rex host, for the session's whole job. Started detached; a broker
+     that finds the session's lock taken exits at once, so starting one
+     per `shell` is harmless. *)
+  let abs_policy = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
+  let self_path () = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name in
+  let start_broker ~pane =
+    let argv =
+      [ self_path (); "apptainer"; "--policy"; abs_policy ]
+      @ (if project = policy_project then [] else [ "--project"; project ])
+      @ (match !session with Some n -> [ "--session"; n ] | None -> [])
+      @ [ "panes-broker"; "--pane"; pane ]
+    in
+    Util.mkdir_p ~perm:0o700 (Panes.host_dir ~s);
+    match Unix.fork () with
+    | 0 -> (
+        ignore (Unix.setsid ());
+        match Unix.fork () with
+        | 0 ->
+            (try
+               let log =
+                 Unix.openfile (Panes.log_file ~s) [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o600
+               in
+               let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+               Unix.dup2 null Unix.stdin;
+               Unix.dup2 log Unix.stdout;
+               Unix.dup2 log Unix.stderr;
+               Unix.execv (List.hd argv) (Array.of_list argv)
+             with _ -> ());
+            Unix._exit 127
+        | _ -> Unix._exit 0)
+    | child -> ignore (Unix.waitpid [] child)
+  in
   let open_shell () =
     let id =
       match Util.read_file_opt (s ^ "/job.id") with
@@ -1122,7 +1180,21 @@ let do_apptainer args =
             (if others = [] then "" else "; this project has: " ^ String.concat ", " others);
           exit 2
     in
-    let inner = Apptainer.shell_command ~instance in
+    (* In rex, with the agent bus on: make sure the pane broker runs,
+       and tell the cage shell its pane id (the registry's [pane]). The
+       broker never types into this pane: it can return to a host shell,
+       and it has no nonce. *)
+    let pane =
+      match Sys.getenv_opt "REX_BLOCK" with
+      | Some b when p.apptainer.panes.enable && b <> "" && Panes.is_name b -> Some b
+      | _ -> None
+    in
+    (match pane with Some b when id <> "none" -> start_broker ~pane:b | _ -> ());
+    let inner =
+      Apptainer.shell_command
+        ~env:(match pane with Some b -> [ ("CORRAL_PANE", b) ] | None -> [])
+        ~instance ()
+    in
     let argv =
       if id = "none" then inner
       else [ "srun"; "--overlap"; "--jobid"; id; "--pty" ] @ inner
@@ -1620,6 +1692,16 @@ let do_apptainer args =
         (if interactive then "" else "; then:");
       then_shell jobid
   | `Shell -> open_shell ()
+  | `Panes_broker pane ->
+      let jobid =
+        match Util.read_file_opt (s ^ "/job.id") with
+        | Some id when String.trim id <> "none" -> String.trim id
+        | _ -> Util.log_error "panes-broker: no Slurm job for this session"; exit 2
+      in
+      if not (Panes.is_name pane) then (Util.log_error "panes-broker: bad pane id %S" pane; exit 2);
+      Panes.broker
+        { Panes.s; jobid; instance; home_pane = pane; max_panes = max 1 p.apptainer.panes.max_panes };
+      exit 0
   | `Sessions ->
       let read d f = Option.map String.trim (Util.read_file_opt (d ^ "/" ^ f)) in
       let state id =
