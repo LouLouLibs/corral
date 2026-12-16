@@ -102,8 +102,11 @@ in this container, and with the user's terminal (rex).
   block: they come from other agents, not from the user. Answer with
   `corral-pane msg <from> "..."`. Use `corral-pane whoami` to find your own id.
 - **Panes.** `corral-pane open --label tests -- make test` opens a rex pane
-  next to yours, holding a new shell in this container, where the user can
-  watch. `corral-pane read tests -n 40` shows its screen;
+  next to yours (in your current tab; `--below` to stack it), holding a new
+  shell in this container, where the user can watch. `--tab` opens a new
+  tab instead; `--from <pane>` splits that pane, so
+  `open --tab --label work` then `open --from work --label logs` gives a
+  tab with two panes. `corral-pane read tests -n 40` shows its screen;
   `send`/`key` type into it; `close` closes it. To work with another
   agent, start one in a pane: `corral-pane open --label reviewer -- claude`
   (or `codex`). Then message it: `corral-pane msg reviewer "..."`. An idle

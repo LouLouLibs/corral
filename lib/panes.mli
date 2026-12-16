@@ -97,6 +97,11 @@ val open_args :
 val send_args : block:string -> text:string -> string list
 val key_args : block:string -> keys:string list -> string list
 
+val is_cage_argv : jobid:string -> instance:string -> string list -> bool
+(** Any shell in this cage reached through srun: the user's own
+    [corral apptainer shell] panes too. Enough to split next to, never to
+    type into. *)
+
 val is_pane_argv : jobid:string -> instance:string -> nonce:string -> string list -> bool
 (** A pane's foreground argv is the broker's srun for this pane: right
     job, right instance, its nonce. *)

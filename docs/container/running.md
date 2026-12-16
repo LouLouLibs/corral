@@ -162,3 +162,63 @@ corral apptainer --policy envs/vm/apptainer.ncl sessions
 - `corral ls` shows every session of every project in one live table;
   `enter` opens a shell in the selected one. See
   [Listing sessions](../running.md#listing-sessions-ls).
+
+## Rex: panes and agents talking to each other
+
+When you work in rex (the terminal multiplexer) on a persistent node,
+the agents in a cage can open rex panes and tabs that hold more shells in
+the same cage, and can send each other messages (Claude to Codex and back).
+There is no multiplexer inside the cage: the panes are rex's own, on your
+screen.
+
+**Turn it on** in the policy, then start (or restart) the session; the
+mounts it needs are set up when the instance starts:
+
+```nickel
+apptainer.panes = { enable = true },   # maxPanes = 8 by default
+```
+
+**Use it from rex.** Run `corral apptainer ... shell` in a rex pane. When it
+sees `$REX_BLOCK`, it starts a small broker on that host (the rex host), for
+the life of the job. In the cage, the agent (or you) then uses
+`corral-pane`:
+
+```bash
+corral-pane open --label tests -- make test      # split this pane: a pane in the current tab
+corral-pane open --below --label logs            # the same, stacked under
+corral-pane open --tab --label work              # a new tab
+corral-pane open --from work --label rev -- claude   # split "work": a second pane in that tab
+corral-pane ls                                   # the panes corral-pane opened
+corral-pane read tests -n 40                     # a pane's screen
+corral-pane send tests --enter "make check"      # type into it (key: press keys)
+corral-pane close tests
+
+corral-pane agents                               # claude/codex sessions in this cage
+corral-pane msg rev "review /work/src/foo.jl"    # a message to an agent, by label or id
+corral-pane inbox                                # your unread messages
+```
+
+- **Every pane is a new login shell in the cage,** at `/work`, run with
+  `srun --overlap` in the session's job. When it ends, the pane closes.
+  `-- CMD` runs CMD first and leaves a shell after it.
+- **Messages reach an agent's context through its hooks:** Claude at each
+  prompt, after each tool call and before it stops; Codex when a turn
+  starts. An idle Claude in a pane is woken by one fixed line,
+  `: corral - you have new messages …`. Codex asks once to trust the hooks
+  corral adds to its `hooks.json`.
+- **The broker types only into panes it opened,** checked by a nonce in each
+  pane's `srun`; never into your own shell panes (they can fall back to a
+  host shell). Your panes can still be split (`open` from them, or
+  `--from <block id>`).
+- **Several shells:** run `corral apptainer ... shell` in as many rex panes
+  as you like; there is one broker per session, and `open` from any of them
+  splits that pane.
+- **Without rex** (a plain terminal), messages still work between agents;
+  pane verbs say the broker is not running.
+- **Troubleshooting:** the broker log is
+  `<stateDir>/apptainer/panes/broker.log`. "the pane broker is not
+  running" means no `shell` was started from rex since the job began, or
+  the job ended. If `/run/corral/bus` is missing in the cage, the session
+  was started before `panes.enable` was set: restart it.
+
+How it works, and its limits: [docs/dev/panes.md](../dev/panes.md).

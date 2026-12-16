@@ -247,12 +247,14 @@ let key_args ~block ~keys = [ "send-key"; "-b"; block; "--" ] @ keys
 (* A pane's foreground process is ours: srun into [jobid], into
    [instance], with the pane's [nonce]. The user's own `corral apptainer
    shell` pane has no nonce. *)
-let is_pane_argv ~jobid ~instance ~nonce argv =
+let is_cage_argv ~jobid ~instance argv =
   (match argv with a :: _ -> Filename.basename a = "srun" | [] -> false)
   && (let rec has = function "--jobid" :: j :: _ when j = jobid -> true | _ :: r -> has r | [] -> false in
       has argv)
   && List.mem ("instance://" ^ instance) argv
-  && List.mem (nonce_env ^ "=" ^ nonce) argv
+
+let is_pane_argv ~jobid ~instance ~nonce argv =
+  is_cage_argv ~jobid ~instance argv && List.mem (nonce_env ^ "=" ^ nonce) argv
 
 let random_nonce () =
   let b = Buffer.create 16 in
@@ -573,20 +575,35 @@ let broker (c : config) =
         else if match label with Some l -> List.exists (fun p -> p.label = l) !panes | None -> false then
           reply_err ~id Bad_request "label already in use"
         else
+          (* Where to split: a pane it opened, the home pane, or any
+             other pane holding a shell in this cage (the user's own
+             `corral apptainer shell` panes, so `open` from any of them
+             splits its own tab). Only a place: nothing is typed there. *)
           let anchor =
             match from with
-            | None -> Ok c.home_pane
-            | Some f when f = c.home_pane -> Ok c.home_pane
-            | Some f -> Result.map (fun p -> p.pid) (find f)
+            | None -> Ok (c.home_pane, false)
+            | Some f when f = c.home_pane -> Ok (c.home_pane, false)
+            | Some f -> (
+                match find f with
+                | Ok p -> Ok (p.pid, false)
+                | Error _ when String.length f > 6 && String.sub f 0 6 = "block:" -> (
+                    match foreground_argv ~block:f with
+                    | Ok argv when is_cage_argv ~jobid:c.jobid ~instance:c.instance argv -> Ok (f, true)
+                    | Ok _ -> Error (Not_found, "pane " ^ f ^ " holds no shell in this cage")
+                    | Error e -> Error (Rex, e))
+                | Error e -> Error e)
           in
           match anchor with
           | Error (code, e) -> reply_err ~id code e
-          | Ok anchor -> (
+          | Ok (anchor, checked) -> (
               (* A gone anchor: a tab in the session. Decided before the
                  call; an open is never retried, so one request is at most
-                 one pane. *)
+                 one pane. A cage shell just checked is there (and may be
+                 in another rex session). *)
               let anchor =
-                match live_blocks ~session with Some live when not (List.mem anchor live) -> None | _ -> Some anchor
+                if checked then Some anchor
+                else
+                  match live_blocks ~session with Some live when not (List.mem anchor live) -> None | _ -> Some anchor
               in
               let nonce = random_nonce () in
               match
@@ -777,7 +794,12 @@ corral-pane: rex panes for this cage, and messages between its agents.
 Panes (each a new login shell in this cage, at /work, shown in rex):
   corral-pane open [--label L] [--right|--below|--tab] [--from P] [-- CMD...]
                                   open a pane; CMD runs first, then a shell
-                                  stays. Prints the pane id.
+                                  stays. Prints the pane id. It splits your
+                                  own pane (so: in your current tab), or P
+                                  with --from, or makes a new tab (--tab).
+                                  Panes in a new tab:
+                                    corral-pane open --tab --label work
+                                    corral-pane open --from work --below --label logs
   corral-pane ls                  the panes you opened
   corral-pane read P [-n LINES]   P's screen and scrollback
   corral-pane send P [--enter] TEXT...

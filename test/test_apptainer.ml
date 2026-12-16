@@ -263,6 +263,9 @@ let test_panes () =
   check "another pane's nonce" (not (ours (argv "zzz")));
   check "the user's own shell (no nonce)"
     (not (ours [ "srun"; "--overlap"; "--jobid"; "42"; "--pty"; "apptainer"; "exec"; "instance://corral-h"; "bash" ]));
+  check "the user's shell is a cage shell (an anchor)"
+    (Panes.is_cage_argv ~jobid:"42" ~instance:"corral-h"
+       [ "srun"; "--overlap"; "--jobid"; "42"; "--pty"; "apptainer"; "exec"; "instance://corral-h"; "bash" ]);
   check "other job" (not (Panes.is_pane_argv ~jobid:"43" ~instance:"corral-h" ~nonce:"abc123" (argv "abc123")));
   check "not srun" (not (ours ("zsh" :: List.tl (argv "abc123"))));
   (* Doorbell. *)

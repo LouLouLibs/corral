@@ -58,6 +58,7 @@ commands; the agent's instructions file explains them.
   An idle claude in such a pane is woken by a fixed one-line prompt that
   bash would ignore (`: corral - you have new messages …`).
 
+How to use it from rex: [Running on Slurm](running.md#rex-panes-and-agents-talking-to-each-other).
 Design and limits: [docs/dev/panes.md](../dev/panes.md).
 
 ## Egress
