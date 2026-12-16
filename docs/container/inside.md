@@ -38,6 +38,25 @@ cannot remount `/`. Without the shim, codex fails at start with
 `-c sandbox_mode="danger-full-access"`. That turns codex's in-process
 sandbox off and keeps its approval prompts, since the cage is the boundary.
 
+## Other agents and rex panes
+
+With `apptainer.panes.enable = true`, `corral-pane` in the cage lets agents
+message each other and open rex panes. `corral-pane --help` lists the
+commands; the agent's instructions file explains them.
+
+- **Messages:** `corral-pane msg <agent> "..."`. They are delivered into the
+  receiving agent's context by its hooks. For claude, the `claude` shim loads
+  `/etc/corral/claude-settings.json`. For codex, `init.sh` writes
+  `$CODEX_HOME/hooks.json`, and codex asks once to trust it.
+- **Panes:** `corral-pane open --label tests -- make test` opens a rex pane
+  next to the user's, holding a new shell in the cage. This needs
+  `corral apptainer shell` to have been run from rex: that starts a broker on
+  the rex host (log: `<state dir>/apptainer/panes/broker.log`). The broker
+  types only into panes it opened. An idle agent in such a pane is woken by
+  a one-line `[corral] … new message` prompt.
+
+Design and limits: [docs/dev/panes.md](../dev/panes.md).
+
 ## Egress
 
 The cage runs with `--net --network none`: it has loopback and nothing else.

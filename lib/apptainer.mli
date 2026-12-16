@@ -91,6 +91,14 @@ val gitconfig : Policy.t -> string
 val bin_dir : string
 (** [/etc/corral/bin], first on the cage's [PATH]. *)
 
+val claude_settings_path : string
+(** [/etc/corral/claude-settings.json]: the agent bus's hooks, which the
+    [claude] shim loads with [--settings] when [apptainer.panes.enable]. *)
+
+val codex_hooks_path : string
+(** [/etc/corral/codex-hooks.json]: copied by [init.sh] into codex's
+    [CODEX_HOME/hooks.json], unless a hooks.json not of corral's is there. *)
+
 val wrappers : Policy.t -> (string * string) list
 (** Shims staged in {!bin_dir}, as (file name, script), named like a bare
     agent command that needs flags to start in the cage at all. codex:
@@ -109,7 +117,7 @@ val job_script : ?is_file:(string -> bool) -> Policy.t -> opts -> string
     unchanged under [srun --overlap] in an existing allocation, where the
     header is ignored. *)
 
-val shell_command : instance:string -> string list
+val shell_command : ?env:(string * string) list -> instance:string -> unit -> string list
 (** argv that opens a login shell in the running instance (run on the
     job's node, e.g. via [srun --overlap --jobid <id> --pty]). *)
 

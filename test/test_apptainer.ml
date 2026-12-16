@@ -127,7 +127,7 @@ let test_job_fenced () =
      contains "export JULIA_DEPOT_PATH='/work/.julia:/opt/d'" pr
      && index_of "env-vars" pr < index_of "/opt/d" pr);
   check "shell is cleanenv"
-    (List.mem "--cleanenv" (Apptainer.shell_command ~instance:"i"))
+    (List.mem "--cleanenv" (Apptainer.shell_command ~instance:"i" ()))
 
 let test_job_unfenced_gpu () =
   let p = policy ~mode:Policy.Unrestricted () in
@@ -180,6 +180,159 @@ let test_wrappers () =
   check "no bare claude shim" (not (List.mem_assoc "claude" w));
   check "bin/ first on PATH"
     (contains "export PATH=/etc/corral/bin:/bin:/usr/bin" (Apptainer.profile p))
+
+let run_capture ?(env = [||]) ?(stdin = "") argv =
+  let env = Array.append env (Unix.environment ()) in
+  let ic, oc, ec = Unix.open_process_args_full (List.hd argv) (Array.of_list argv) env in
+  output_string oc stdin;
+  close_out oc;
+  let out = In_channel.input_all ic in
+  ignore (In_channel.input_all ec);
+  let st = Unix.close_process_full (ic, oc, ec) in
+  ((match st with Unix.WEXITED n -> n | _ -> 255), out)
+
+let test_panes () =
+  let req s = Panes.request_of_json (Yojson.Safe.from_string s) in
+  let is_err s = Result.is_error (req s) in
+  let r body = Printf.sprintf {|{"v":1,"id":"1-2",%s}|} body in
+  check "open defaults"
+    (req (r {|"verb":"open"|}) = Ok ("1-2", Panes.Open { label = None; place = Panes.Right; from = None; command = None }));
+  check "open tab with command"
+    (req (r {|"verb":"open","label":"rev","place":"tab","command":"claude"|})
+     = Ok ("1-2", Panes.Open { label = Some "rev"; place = Panes.Tab; from = None; command = Some "claude" }));
+  check "needs v" (is_err {|{"id":"1","verb":"ls"}|});
+  check "other version" (is_err {|{"v":2,"id":"1","verb":"ls"}|});
+  check "needs id" (is_err {|{"v":1,"verb":"ls"}|});
+  check "label never a flag" (is_err (r {|"verb":"open","label":"--help"|}));
+  check "target never a flag" (is_err (r {|"verb":"read","target":"-b"|}));
+  check "from never a flag" (is_err (r {|"verb":"open","from":"--split"|}));
+  check "id never a flag" (is_err {|{"v":1,"id":"-x","verb":"ls"}|});
+  check "bad place" (is_err (r {|"verb":"open","place":"left"|}));
+  check "keys never flags" (is_err (r {|"verb":"key","target":"t","keys":["--help"]|}));
+  check "keys" (req (r {|"verb":"key","target":"t","keys":["ctrl+c","enter"]|})
+                = Ok ("1-2", Panes.Key { target = "t"; keys = [ "ctrl+c"; "enter" ] }));
+  check "unknown verb" (is_err (r {|"verb":"run","command":"id"|}));
+  check "text bound" (is_err (r (Printf.sprintf {|"verb":"send","target":"t","text":"%s"|} (String.make 70000 'x'))));
+  check "command bound" (is_err (r (Printf.sprintf {|"verb":"open","command":"%s"|} (String.make 5000 'x'))));
+  (* argv: what the cage controls comes after "--". *)
+  let dashdash args v = let rec go = function "--" :: r -> List.mem v r | _ :: r -> go r | [] -> false in go args in
+  check "send: text after --" (dashdash (Panes.send_args ~block:"block:1" ~text:"-n hi") "-n hi");
+  check "key: keys after --" (dashdash (Panes.key_args ~block:"block:1" ~keys:[ "enter" ]) "enter");
+  let args =
+    Panes.open_args ~jobid:"42" ~instance:"corral-h" ~anchor:(Some "block:1") ~session:"session:9"
+      ~label:(Some "rev") ~place:Panes.Below ~command:(Some "claude 'x'")
+  in
+  check "split below, unfocused, no shell, closes with it"
+    (match args with
+     | "split" :: "-b" :: "block:1" :: "--split" :: "below" :: "--focus=false" :: "--shell=none" :: _ ->
+         not (List.mem "--keep-open" args)
+     | _ -> false);
+  let script = List.nth args (List.length args - 1) in
+  bash_n "pane script" script;
+  check "pane runs in the job" (contains "exec srun --overlap --jobid '42' --pty apptainer exec --cleanenv" script);
+  check "pane knows its id" (contains "CORRAL_PANE=$REX_BLOCK" script);
+  check "pane knows its label" (contains "'CORRAL_LABEL=rev'" script);
+  check "pane instance" (contains "'instance://corral-h'" script);
+  check "command, then a shell" (contains "exec /bin/bash -l" script);
+  check "tab: in the session"
+    (match Panes.open_args ~jobid:"42" ~instance:"i" ~anchor:(Some "block:1") ~session:"session:9" ~label:None
+             ~place:Panes.Tab ~command:None with
+     | "run" :: "-s" :: "session:9" :: _ -> true
+     | _ -> false);
+  check "srun into the job" (Panes.is_srun_into ~jobid:"42" [ "/usr/bin/srun"; "--overlap"; "--jobid"; "42"; "--pty" ]);
+  check "other job" (not (Panes.is_srun_into ~jobid:"42" [ "srun"; "--jobid"; "43" ]));
+  check "not srun" (not (Panes.is_srun_into ~jobid:"42" [ "zsh"; "--jobid"; "42" ]));
+  (* Doorbell. *)
+  let st s = Panes.pane_state (Yojson.Safe.from_string s) in
+  check "idle" (st {|{"records":[{"state":"idle"}]}|} = `Idle);
+  check "blocked wins" (st {|{"records":[{"state":"idle"},{"state":"blocked"}]}|} = `Blocked);
+  check "working" (st {|{"records":[{"state":"working"}]}|} = `Working);
+  check "no records" (st {|{"records":[]}|} = `Unknown);
+  let line = Panes.doorbell_line ~count:2 ~senders:[ "rev\x1b[31m\nx"; "rev\x1b[31m\nx"; String.make 100 'a' ] in
+  check "doorbell is printable ASCII" (String.for_all (fun c -> c >= ' ' && c <= '~') line);
+  check "doorbell count" (contains "2 new messages" line);
+  check "doorbell label cut" (not (contains (String.make 41 'a') line));
+  (* Files from the cage. *)
+  let dir = Filename.temp_dir "panes" "" in
+  let f = Filename.concat dir "ok.json" in
+  Util.write_file f "{}";
+  check "read ok" (Panes.read_untrusted ~max:10 f = Ok "{}");
+  check "too large" (Result.is_error (Panes.read_untrusted ~max:1 f));
+  Unix.symlink f (Filename.concat dir "link.json");
+  check "no links" (Result.is_error (Panes.read_untrusted ~max:10 (Filename.concat dir "link.json")));
+  Unix.mkdir (Filename.concat dir "d.json") 0o700;
+  check "no dirs" (Result.is_error (Panes.read_untrusted ~max:10 (Filename.concat dir "d.json")));
+  Unix.utimes f 0. 1000.;
+  check "stale" (Result.is_error (Panes.read_untrusted ~max_age:60. ~max:10 f));
+  (* The client, on a scratch bus. *)
+  bash_n "client" Panes.client_script;
+  let client = Filename.concat dir "corral-pane" in
+  Util.write_file ~perm:0o755 client Panes.client_script;
+  let bus = Filename.concat dir "bus" in
+  let as_ who ?(label = "") ?stdin args =
+    run_capture ?stdin
+      ~env:[| "CORRAL_BUS_DIR=" ^ bus; "CORRAL_PANES_DIR=" ^ Filename.concat dir "panes";
+              "CORRAL_AGENT=" ^ who; "CORRAL_LABEL=" ^ label |]
+      (client :: args)
+  in
+  ignore (as_ "block:a" ~label:"main" ~stdin:"{}" [ "hook"; "claude"; "session-start" ]);
+  ignore (as_ "block:b" ~label:"rev" ~stdin:"{}" [ "hook"; "codex"; "session-start" ]);
+  let _, agents = as_ "block:a" [ "agents" ] in
+  check "both registered" (contains "block:a\tmain\tclaude" agents && contains "block:b\trev\tcodex" agents);
+  check "empty inbox: claude gets {}" (snd (as_ "block:a" ~stdin:"{}" [ "hook"; "claude"; "post-tool" ]) = "{}\n");
+  check "empty inbox: codex gets nothing" (snd (as_ "block:b" ~stdin:"{}" [ "hook"; "codex"; "pre-tool" ]) = "");
+  check "msg by label" (fst (as_ "block:a" ~label:"main" [ "msg"; "rev"; "-n please"; "review" ]) = 0);
+  check "msg to nobody" (fst (as_ "block:a" [ "msg"; "nobody"; "x" ]) <> 0);
+  check "not to yourself" (fst (as_ "block:a" [ "msg"; "main"; "x" ]) <> 0);
+  let _, peek = as_ "block:b" [ "inbox"; "--peek" ] in
+  check "peek shows" (contains "-n please review" peek);
+  let _, codex_out = as_ "block:b" ~stdin:"{}" [ "hook"; "codex"; "user-prompt" ] in
+  check "codex: plain text block"
+    (contains "<corral_messages>" codex_out && contains "from=\"block:a\" label=\"main\"" codex_out
+     && contains "not from the user" codex_out);
+  check "drained" (snd (as_ "block:b" ~stdin:"{}" [ "hook"; "codex"; "pre-tool" ]) = "");
+  ignore (as_ "block:b" ~label:"rev" [ "msg"; "block:a"; "done" ]);
+  let _, stop = as_ "block:a" ~stdin:"{}" [ "hook"; "claude"; "stop" ] in
+  let sj = Yojson.Safe.from_string stop in
+  check "claude stop with mail: block, with the message"
+    (match sj with
+     | `Assoc l ->
+         List.assoc_opt "decision" l = Some (`String "block")
+         && (match List.assoc_opt "reason" l with Some (`String r) -> contains "done" r | _ -> false)
+     | _ -> false);
+  ignore (as_ "block:b" ~label:"rev" [ "msg"; "main"; "again" ]);
+  let _, up = as_ "block:a" ~stdin:"{}" [ "hook"; "claude"; "user-prompt" ] in
+  check "claude prompt: additionalContext"
+    (contains "\"hookEventName\":\"UserPromptSubmit\"" up && contains "again" up);
+  check "history kept" (Array.length (Sys.readdir (bus ^ "/inbox/block:a/cur")) = 2);
+  check "pane verbs need a broker" (fst (as_ "block:a" [ "ls" ]) <> 0);
+  (* Hooks files. *)
+  check "claude hooks"
+    (contains "/etc/corral/bin/corral-pane hook claude stop" Panes.claude_settings
+     && contains "PostToolUse" Panes.claude_settings);
+  check "codex hooks" (contains "/etc/corral/bin/corral-pane hook codex pre-tool" Panes.codex_hooks);
+  (* Policy and staging. *)
+  let p = policy () in
+  let a = p.agent in
+  let on = { p with apptainer = { p.apptainer with panes = { Policy.enable = true; max_panes = 3 } } } in
+  check "instructions when on" (contains "corral-pane" (Render.instructions ~backend:Render.Apptainer ~agent:a on));
+  check "not when off" (not (contains "corral-pane" (Render.instructions ~backend:Render.Apptainer ~agent:a p)));
+  check "not in the microVM" (not (contains "corral-pane" (Render.instructions ~agent:a on)));
+  check "claude shim only when on"
+    (not (List.mem_assoc "claude" (Apptainer.wrappers p))
+     && (match List.assoc_opt "claude" (Apptainer.wrappers on) with
+         | Some sc -> contains "'--settings' '/etc/corral/claude-settings.json'" sc
+         | None -> false));
+  check "CORRAL_AGENT in profile when on"
+    (contains "CORRAL_AGENT" (Apptainer.profile on) && not (contains "CORRAL_AGENT" (Apptainer.profile p)));
+  let codex = { p.agent with preset = "codex"; name = "codex"; command = "codex"; config_dir = ".config/codex" } in
+  let init = Apptainer.init_script { on with extra_agents = [ codex ] } in
+  bash_n "init with codex hooks" init;
+  check "codex hooks installed by init" (contains "/etc/corral/codex-hooks.json" init);
+  check "policy JSON round trip"
+    (match Policy.of_json (Policy.to_json on) with
+     | Ok p' -> p'.apptainer.panes = { Policy.enable = true; max_panes = 3 }
+     | Error _ -> false)
 
 let test_gitconfig () =
   let g = Apptainer.gitconfig (policy ()) in
@@ -539,6 +692,7 @@ let cases =
     "job-airgap", test_job_airgap;
     "profile", test_profile;
     "wrappers", test_wrappers;
+    "panes", test_panes;
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;

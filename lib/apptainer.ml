@@ -166,6 +166,9 @@ let profile ?(extra_env = []) (p : Policy.t) =
   add "# Sourced by every login shell and by init.sh before startup commands.\n";
   (* bin/ first: its shims must shadow the image's own binaries. *)
   add (Printf.sprintf "export PATH=%s:/bin:/usr/bin\n" bin_dir);
+  (* The agent bus address: the rex pane, else this shell. *)
+  if p.apptainer.panes.enable then
+    add "export CORRAL_AGENT=\"${CORRAL_AGENT:-${CORRAL_PANE:-sh-$$}}\"\n";
   add (Printf.sprintf "export GIT_CONFIG_SYSTEM=%s/gitconfig\n" etc);
   if fenced p then begin
     let url = Printf.sprintf "http://127.0.0.1:%d" proxy_port in
@@ -223,15 +226,21 @@ let exec_real command args =
    /dev without /dev/full, and past that bwrap cannot remount /. Turn the
    in-process sandbox off and keep the approval prompts; the cage is the
    boundary. *)
-let bare_flags (a : Policy.agent) =
+let claude_settings_path = etc ^ "/claude-settings.json"
+let codex_hooks_path = etc ^ "/codex-hooks.json"
+
+(* With the agent bus (apptainer.panes), claude also loads the bus hooks
+   from a settings file of corral's; the user's own settings still apply. *)
+let bare_flags (p : Policy.t) (a : Policy.agent) =
   match a.preset with
   | "codex" -> [ "-c"; "sandbox_mode=\"danger-full-access\"" ]
+  | "claude" when p.apptainer.panes.enable -> [ "--settings"; claude_settings_path ]
   | _ -> []
 
 let wrappers (p : Policy.t) =
   List.filter_map
     (fun (a : Policy.agent) ->
-      match bare_flags a with
+      match bare_flags p a with
       | [] -> None
       | fl -> Some (a.command, exec_real a.command fl))
     (Policy.agents p)
@@ -284,6 +293,19 @@ let agent_init (p : Policy.t) (a : Policy.agent) =
     (Printf.sprintf "staged=%s\n"
        (q (Printf.sprintf "%s/instructions/%s/%s" etc a.name a.instructions_file)));
   add "mkdir -p \"$config_dir\"\n";
+  (* The agent bus's codex hooks, in the cage-owned CODEX_HOME. A
+     hooks.json that is not corral's is left alone. *)
+  if p.apptainer.panes.enable && a.preset = "codex" then
+    add
+      (Printf.sprintf
+         {|f="$config_dir/hooks.json"
+if [ ! -e "$f" ] || [[ "$(cat "$f")" == *"corral-pane hook"* ]]; then
+  install -m 600 %s "$f"
+else
+  echo "== $f is not corral's: codex gets no agent-bus hooks" >> "$log"
+fi
+|}
+         codex_hooks_path);
   let bind = p.auth = Policy.Bind in
   (match a.config_mode with
    | Policy.Writable ->
@@ -496,13 +518,14 @@ let job_script ?is_file (p : Policy.t) o =
    XDG_*_HOME, ... pointing at host paths that are not mounted) leaks into
    the cage; the login shell's profile.sh sets what the cage needs. TERM
    survives --cleanenv; COLORTERM does not, so pass it on. *)
-let shell_command ~instance =
+let shell_command ?(env = []) ~instance () =
   let colorterm =
     match Sys.getenv_opt "COLORTERM" with
     | Some v when v <> "" -> [ "--env"; "COLORTERM=" ^ v ]
     | _ -> []
   in
   [ "apptainer"; "exec"; "--cleanenv" ] @ colorterm
+  @ List.concat_map (fun (k, v) -> [ "--env"; k ^ "=" ^ v ]) env
   @ [ "--pwd"; "/work"; "instance://" ^ instance; "/bin/bash"; "-l" ]
 
 (* --- the image's manifest (#22) ------------------------------------- *)

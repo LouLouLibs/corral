@@ -41,3 +41,21 @@ your own VMs hold slots, it fails with
 `launcher pid N never appeared in any slot-<i>.lock`. The queue banner in the
 log names the VMs holding the slots. Stop them, or read that failure as
 unrelated.
+
+## Rex panes and the agent bus, live
+
+`dune test` covers parsing, argv, the doorbell text, untrusted file reads
+and the client's bus and hooks on a scratch dir. The rest needs a session
+whose policy has `apptainer.panes.enable = true`, with
+`corral apptainer shell` run from a rex pane. In the cage:
+
+1. `corral-pane open --tab --label t1`, then `send t1 --enter "echo -n x"`,
+   `read t1 -n 2`, `key t1 ctrl+u`, `close t1`. Also `send t1 -x`: it
+   must type `-x`.
+2. `corral-pane key t1 --help` and `corral-pane send <your own pane id> x`
+   must be refused.
+3. `corral-pane open --label rev -- claude`; `corral-pane agents` lists it.
+   `corral-pane msg rev "reply with: corral-pane msg <you> PONG"`. The pane
+   gets one `[corral] 1 new message` line, and `corral-pane inbox` shows PONG.
+4. Kill the broker (`kill` the pid in `panes/broker.lock`) and start a shell
+   again: `corral-pane ls` still lists `rev`.

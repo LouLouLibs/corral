@@ -340,6 +340,15 @@
       # before --env. For values only this host needs, e.g. a Julia depot
       # it provides after /work/.julia.
       env | { _ : String } | default = {},
+      # Rex panes and the agent bus (docs/dev/panes.md). `corral-pane` in
+      # the cage: agents message each other (delivered by claude/codex
+      # hooks), and open rex panes holding shells in this cage. Panes need
+      # `corral apptainer shell` run from rex: a broker on that host
+      # serves them, and types only into the panes it opened.
+      panes | {
+        enable | Bool | default = false,
+        maxPanes | Number | default = 8,
+      } | default = {},
       # How `corral apptainer build` makes `image` from this policy: Nix
       # builds mkImage (the policy's JSON in $CORRAL_IMAGE_POLICY_JSON), Apptainer
       # turns the archive into a SIF, which replaces `image`.
