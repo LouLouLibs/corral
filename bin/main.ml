@@ -827,6 +827,11 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   List.iter
     (fun (name, script) -> Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ name) script)
     (Apptainer.wrappers p);
+  (* The backend's inside skill, installed for every agent by init.sh. *)
+  (let name, text = Skills.inside backend in
+   let dir = etc_dir ^ "/skills/" ^ name in
+   Util.mkdir_p ~perm:0o755 dir;
+   Util.write_file ~perm:0o644 (dir ^ "/SKILL.md") text);
   (* The agent bus and rex panes (docs/dev/panes.md). *)
   if p.apptainer.panes.enable then begin
     Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.client_name) Panes.client_script;

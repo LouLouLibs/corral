@@ -343,7 +343,7 @@ fi
    | Policy.Symlinks ->
        (* Link every top-level entry of the RO bind, except what must be
           a real (writable, persistent) path here. *)
-       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file ] in
+       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file; "skills" ] in
        if bind then begin
          add (Printf.sprintf "keep=(%s)\n" (words keep));
          add
@@ -376,6 +376,25 @@ done
          (fun f ->
            add (Printf.sprintf "[ -L \"$config_dir\"/%s ] && rm -f \"$config_dir\"/%s\n" (q f) (q f)))
          a.sync_files);
+  (* Skills: a real dir in the agent's config, holding links to the
+     user's own (the host's <configDir>/skills, when bound) and a copy of
+     what corral staged (the backend's inside skill). Rebuilt each start:
+     a skill the host dropped goes, one the cage made itself stays. *)
+  add
+    (Printf.sprintf
+       {|sk="$config_dir/skills"
+[ -L "$sk" ] && rm -f "$sk"
+mkdir -p "$sk"
+for e in "$sk"/*; do [ -L "$e" ] && rm -f "$e"; done
+if [ -d "$ro_bind/skills" ]; then
+  for e in "$ro_bind"/skills/*; do [ -e "$e" ] && ln -sfn "$e" "$sk/$(basename "$e")"; done
+fi
+for d in %s/*/; do
+  [ -f "$d/SKILL.md" ] || continue
+  n="$(basename "$d")"; rm -rf "${sk:?}/$n"; cp -r "$d" "$sk/$n"; chmod -R u+w "$sk/$n"
+done
+|}
+       (q (etc ^ "/skills")));
   add
     {|out="$config_dir/$instructions"
 rm -f "$out"

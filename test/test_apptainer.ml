@@ -437,6 +437,20 @@ let test_panes () =
      | Ok p' -> p'.apptainer.panes = { Policy.enable = true; max_panes = 3 }
      | Error _ -> false)
 
+let test_skills () =
+  List.iter
+    (fun (b, n) ->
+      let name, text = Skills.inside b in
+      check ("skill name " ^ n) (name = n);
+      check ("skill frontmatter " ^ n) (String.length text > 20 && String.sub text 0 4 = "---\n"
+                                        && contains ("name: " ^ n ^ "\n") text))
+    [ (Render.Apptainer, "corral-inside-apptainer"); (Render.Docker, "corral-inside-docker");
+      (Render.Microvm, "corral-inside-microvm") ];
+  let init = Apptainer.init_script (policy ()) in
+  bash_n "init with skills" init;
+  check "init installs staged skills" (contains "/etc/corral/skills" init && contains "sk=\"$config_dir/skills\"" init);
+  check "skills kept out of the host-link loop" (contains "'skills'" init)
+
 let test_gitconfig () =
   let g = Apptainer.gitconfig (policy ()) in
   check "catch-all blocked" (contains "[url \"https://blocked.invalid/\"]" g);
@@ -796,6 +810,7 @@ let cases =
     "profile", test_profile;
     "wrappers", test_wrappers;
     "panes", test_panes;
+    "skills", test_skills;
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;

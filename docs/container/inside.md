@@ -38,6 +38,20 @@ cannot remount `/`. Without the shim, codex fails at start with
 `-c sandbox_mode="danger-full-access"`. That turns codex's in-process
 sandbox off and keeps its approval prompts, since the cage is the boundary.
 
+## Skills
+
+At start, every agent in the cage (claude and codex alike) gets the
+backend's inside skill, `corral-inside-apptainer` or
+`corral-inside-docker` (from `skills/` in the corral repo): what persists,
+how to diagnose a denied fetch, and how to use `corral-pane`. Corral stages
+it in `/etc/corral/skills/`, and `init.sh` copies it into
+`~/<configDir>/skills/`.
+
+That dir is rebuilt at each start. It also links the skills in the host's
+`~/<configDir>/skills` when the config is bound (`auth = 'bind`), so your
+own skills come along, read-only. A skill the cage writes there itself is
+kept.
+
 ## Other agents and rex panes
 
 With `apptainer.panes.enable = true`, `corral-pane` in the cage lets agents
