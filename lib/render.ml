@@ -104,7 +104,9 @@ in this container, and with the user's terminal (rex).
 - **Panes.** `corral-pane open --label tests -- make test` opens a rex pane
   next to yours (in your current tab; `--below` to stack it), holding a new
   shell in this container, where the user can watch. `--tab` opens a new
-  tab instead; `--from <pane>` splits that pane, so
+  tab instead; `--float` a floating pane over your tab (`--bounds
+  X,Y,W,H` as fractions of it, default `0.1,0.1,0.8,0.8`), good for a quick
+  look the user can dismiss; `--from <pane>` splits that pane, so
   `open --tab --label work` then `open --from work --label logs` gives a
   tab with two panes. `corral-pane read tests -n 40` shows its screen;
   `send`/`key` type into it; `close` closes it. To work with another

@@ -48,6 +48,7 @@ requires the host operator to run this session’s
 ```bash
 corral-pane open --label tests -- make test
 corral-pane open --tab --label work
+corral-pane open --float --label peek -- htop        # floating over the tab; --bounds X,Y,W,H (fractions)
 corral-pane open --from work --below --label review -- claude
 corral-pane ls
 corral-pane read tests -n 40

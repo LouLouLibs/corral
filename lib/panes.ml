@@ -85,7 +85,15 @@ let max_age = 60.
 
 (* --- requests ---------------------------------------------------------------- *)
 
-type place = Right | Below | Tab
+(* Float: a floating layer over the anchor's window, at [x, y, w, h]
+   (fractions of the window). *)
+type place = Right | Below | Tab | Float of (float * float * float * float)
+
+let default_bounds = (0.1, 0.1, 0.8, 0.8)
+
+let bounds_ok (x, y, w, h) =
+  let e = 1e-9 in
+  x >= 0. && y >= 0. && w > 0. && h > 0. && x +. w <= 1. +. e && y +. h <= 1. +. e
 
 type request =
   | Open of { label : string option; place : place; from : string option; command : string option }
@@ -146,7 +154,16 @@ let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
           | None | Some "" | Some "right" -> Ok Right
           | Some "below" -> Ok Below
           | Some "tab" -> Ok Tab
-          | Some p -> Error ("place: right, below or tab, not " ^ p)
+          | Some "float" -> (
+              let num = function `Int i -> Some (float_of_int i) | `Float f -> Some f | _ -> None in
+              match field "bounds" with
+              | None | Some `Null -> Ok (Float default_bounds)
+              | Some (`List [ a; b; c; d ]) -> (
+                  match (num a, num b, num c, num d) with
+                  | Some x, Some y, Some w, Some h when bounds_ok (x, y, w, h) -> Ok (Float (x, y, w, h))
+                  | _ -> Error "bounds: x, y, w, h as fractions of the window, inside it")
+              | Some _ -> Error "bounds: [x, y, w, h]")
+          | Some p -> Error ("place: right, below, tab or float, not " ^ p)
         in
         let* command =
           match str "command" with
@@ -232,7 +249,7 @@ let pane_script ~jobid ~instance ~nonce ~label ~command =
 let open_args ~jobid ~instance ~nonce ~anchor ~session ~label ~place ~command =
   let where =
     match (place, anchor) with
-    | Tab, _ | _, None -> [ "run"; "-s"; session ]
+    | (Tab | Float _), _ | _, None -> [ "run"; "-s"; session ]
     | Right, Some a -> [ "split"; "-b"; a; "--split"; "right" ]
     | Below, Some a -> [ "split"; "-b"; a; "--split"; "below" ]
   in
@@ -240,6 +257,27 @@ let open_args ~jobid ~instance ~nonce ~anchor ~session ~label ~place ~command =
   @ [ "--focus=false"; "--shell=none"; "--json" ]
   @ (match label with Some l -> [ "--label"; l ] | None -> [])
   @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]
+
+(* rex argv for a float: session.new_layer in [window] of [session] (no
+   window: the session's active one). The same program as a split. *)
+let float_args ~jobid ~instance ~nonce ~session ~window ~label ~bounds:(x, y, w, h) ~command =
+  let block =
+    [ "flavor", `String "com.superlogical.terminal.shell";
+      "options",
+      `Assoc
+        [ "shell", `String "none";
+          "command", `List (List.map (fun s -> `String s) [ "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]) ] ]
+    @ match label with Some l -> [ "label", `String l ] | None -> []
+  in
+  let args =
+    `Assoc
+      ([ "session_id", `String session;
+         "bounds", `List [ `Float x; `Float y; `Float w; `Float h ];
+         "focus", `Bool false;
+         "layout", `Assoc [ "block", `Assoc block ] ]
+      @ match window with Some w -> [ "window_id", `String w ] | None -> [])
+  in
+  [ "api"; "call"; "session.new_layer"; Yojson.Safe.to_string args ]
 
 let send_args ~block ~text = [ "send"; "-b"; block; "--"; text ]
 let key_args ~block ~keys = [ "send-key"; "-b"; block; "--" ] @ keys
@@ -606,10 +644,24 @@ let broker (c : config) =
                   match live_blocks ~session with Some live when not (List.mem anchor live) -> None | _ -> Some anchor
               in
               let nonce = random_nonce () in
-              match
-                rex_json
-                  (open_args ~jobid:c.jobid ~instance:c.instance ~nonce ~anchor ~session ~label ~place ~command)
-              with
+              let args =
+                match place with
+                | Float (x, y, w, h) ->
+                    (* Over the anchor's window, in the anchor's session. *)
+                    let session, window =
+                      match Option.map (fun a -> rex_json [ "block"; "inspect"; a; "--json" ]) anchor with
+                      | Some (Ok j) -> (
+                          let sid = match assoc "session_id" j with Some (`String s) -> s | _ -> session in
+                          match Option.bind (assoc "block" j) (assoc "window_id") with
+                          | Some (`String w) -> (sid, Some w)
+                          | _ -> (sid, None))
+                      | _ -> (session, None)
+                    in
+                    float_args ~jobid:c.jobid ~instance:c.instance ~nonce ~session ~window ~label
+                      ~bounds:(x, y, w, h) ~command
+                | _ -> open_args ~jobid:c.jobid ~instance:c.instance ~nonce ~anchor ~session ~label ~place ~command
+              in
+              match rex_json args with
               | Ok j -> (
                   match assoc "block_ids" j with
                   | Some (`List (`String pid :: _)) when is_name pid ->
@@ -792,11 +844,15 @@ usage() {
 corral-pane: rex panes for this cage, and messages between its agents.
 
 Panes (each a new login shell in this cage, at /work, shown in rex):
-  corral-pane open [--label L] [--right|--below|--tab] [--from P] [-- CMD...]
+  corral-pane open [--label L] [--right|--below|--tab|--float [--bounds X,Y,W,H]]
+                   [--from P] [-- CMD...]
                                   open a pane; CMD runs first, then a shell
                                   stays. Prints the pane id. It splits your
                                   own pane (so: in your current tab), or P
-                                  with --from, or makes a new tab (--tab).
+                                  with --from, or makes a new tab (--tab),
+                                  or floats over the tab (--float; --bounds
+                                  as fractions of it, default
+                                  0.1,0.1,0.8,0.8).
                                   Panes in a new tab:
                                     corral-pane open --tab --label work
                                     corral-pane open --from work --below --label logs
@@ -932,20 +988,26 @@ case "$verb" in
   -h|--help|help) usage ;;
   whoami) printf '%s\t%s\t%s\n' "${ME:-?}" "${CORRAL_LABEL:-}" "${CORRAL_PANE:-}" ;;
   open)
-    label= place=right from=${CORRAL_PANE:-} cmd=
+    label= place=right from=${CORRAL_PANE:-} cmd= bounds=
     while [ $# -gt 0 ]; do
       case "$1" in
         --label) label=${2:-}; shift 2 ;;
         --right) place=right; shift ;;
         --below) place=below; shift ;;
         --tab) place=tab; shift ;;
+        --float) place=float; shift ;;
+        --bounds) bounds=${2:-}; place=float; shift 2 ;;
         --from) from=${2:-}; shift 2 ;;
         --) shift; cmd=$(printf '%q ' "$@"); break ;;
         *) die "open: unknown argument $1" ;;
       esac
     done
-    call "$(jq -nc --arg l "$label" --arg p "$place" --arg f "$from" --arg c "$cmd" \
-             '{verb:"open",label:$l,place:$p,from:$f,command:$c}')" | jq -r '.pane' ;;
+    if [ -n "$bounds" ]; then
+      bj=$(jq -cn --arg b "$bounds" '$b | split(",") | map(tonumber) | select(length == 4)' 2>/dev/null)
+      [ -n "$bj" ] || die "open: --bounds X,Y,W,H, fractions of the window (0.1,0.1,0.8,0.8)"
+    else bj=null; fi
+    call "$(jq -nc --arg l "$label" --arg p "$place" --arg f "$from" --arg c "$cmd" --argjson b "$bj" \
+             '{verb:"open",label:$l,place:$p,from:$f,command:$c} + (if $b then {bounds:$b} else {} end)')" | jq -r '.pane' ;;
   ls|list) call '{"verb":"ls"}' | jq -r '.panes[] | "\(.id)\t\(.label)"' ;;
   send)
     [ $# -ge 2 ] || { usage; exit 2; }

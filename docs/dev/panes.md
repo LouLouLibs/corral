@@ -164,7 +164,7 @@ Version 1 verbs:
 
 | verb | args | does |
 |---|---|---|
-| `open` | `label?`, `place` (right, below, tab), `from?`, `command?` | a rex pane running `srun --overlap --jobid J --pty apptainer exec … bash -l [-c command; exec bash -l]`, with `--shell=none` and no `--keep-open`; returns its id |
+| `open` | `label?`, `place` (right, below, tab, float), `bounds?` (float: `[x, y, w, h]`, fractions of the window; default `[0.1, 0.1, 0.8, 0.8]`), `from?`, `command?` | a rex pane running `srun --overlap --jobid J --pty apptainer exec … bash -l [-c command; exec bash -l]`, with `--shell=none` and no `--keep-open`; returns its id |
 | `ls` | | the panes this broker opened |
 | `send` | `target`, `text`, `submit?` | `rex send -b ID -- TEXT` (+ Enter) |
 | `key` | `target`, `keys[]` | `rex send-key -b ID -- KEY…` |
@@ -196,6 +196,13 @@ Rules:
   owned by the user are dropped. Every rex call runs under a 10 s timeout.
   Requests are served one at a time, and doorbells wait while any request
   is queued.
+
+Floats use rex's API: `rex api call session.new_layer` with a
+`com.superlogical.terminal.shell` block (`shell = "none"`, the same
+`sh -c` program as a split), in the session and window of the anchor
+(`rex block inspect`). The broker treats a float like any other pane: same
+nonce, same checks; `close` closes its block, and the empty layer goes
+with it.
 
 ## Trust boundary
 
