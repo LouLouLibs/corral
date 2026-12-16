@@ -63,11 +63,14 @@ applies to this session specifically:
          "- **`JULIA_PROJECT=/work/%s` is set globally** — you don't need\n  \
           `--project` flags.\n"
          julia_env);
-  Buffer.add_string buf
-    (Printf.sprintf
-       "- **`%s` is the prompts-off wrapper** if you ever shell out\n  \
-        to %s from %s.\n"
-       run_wrapper command command);
+  (* The container makes no <name>-run wrappers: there the agents are
+     run as themselves. *)
+  if not ct then
+    Buffer.add_string buf
+      (Printf.sprintf
+         "- **`%s` is the prompts-off wrapper** if you ever shell out\n  \
+          to %s from %s.\n"
+         run_wrapper command command);
   (* Tell each agent who else is aboard. Two agents editing /work at the
      same time is the user's call, but neither should be surprised by
      changes it did not make. *)
@@ -82,7 +85,8 @@ applies to this session specifically:
             (String.concat ", "
                (List.map
                   (fun (a : Policy.agent) ->
-                    Printf.sprintf "`%s` (start it with `%s-run`)" a.command a.name)
+                    if ct then Printf.sprintf "`%s`" a.command
+                    else Printf.sprintf "`%s` (start it with `%s-run`)" a.command a.name)
                   others))));
   Buffer.add_string buf
     (if ct then
