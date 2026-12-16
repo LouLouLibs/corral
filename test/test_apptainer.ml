@@ -455,14 +455,19 @@ let test_skills () =
   let codex = { p.agent with preset = "codex"; name = "codex"; command = "codex"; config_dir = ".config/codex";
                 skills_host = [ ".codex/skills"; ".nope/skills" ] } in
   let pb = { p with auth = Policy.Bind; extra_agents = [ codex ] } in
-  let r = Apptainer.with_host_configs ~exists:(fun d -> d = "/home/alice/.codex/skills") ~home:"/home/alice" pb in
+  let list_dir = function "/home/alice/.codex/skills" -> [ ".system"; "tb"; "notes.txt" ] | _ -> [] in
+  let is_dir p = p = "/home/alice/.codex/skills/tb" || p = "/home/alice/.codex/skills/.system" in
+  let r = Apptainer.with_host_configs ~list_dir ~is_dir ~home:"/home/alice" pb in
   let rc = List.find (fun (a : Policy.agent) -> a.name = "codex") (Policy.agents r) in
-  check "skillsHost resolved, missing dropped" (rc.skills_host = [ "/home/alice/.codex/skills" ]);
-  check "skill dir bound read-only"
+  check "skillsHost: one path per skill, no dot dirs, no files, missing dirs dropped"
+    (rc.skills_host = [ "/home/alice/.codex/skills/tb" ]);
+  check "each skill bound read-only"
     (List.exists
-       (fun (b : Apptainer.bind) -> b.src = "/home/alice/.codex/skills" && b.dst = "/var/lib/corral-skills/codex/0" && b.ro)
+       (fun (b : Apptainer.bind) -> b.src = "/home/alice/.codex/skills/tb" && b.dst = "/var/lib/corral-skills/codex/tb" && b.ro)
        (Apptainer.binds ~session:"/s" r (opts ())));
-  check "and linked by init" (contains "'/var/lib/corral-skills/codex/0'" (Apptainer.init_script r));
+  check "and linked by init" (contains "'/var/lib/corral-skills/codex'" (Apptainer.init_script r));
+  check "first name wins"
+    (Apptainer.skill_entries ~list_dir:(fun _ -> [ "a" ]) ~is_dir:(fun _ -> true) [ "/x"; "/y" ] = [ "/x/a" ]);
   check "not without bind" (Apptainer.skill_binds { p with auth = Policy.Ephemeral } rc = [])
 
 let test_gitconfig () =

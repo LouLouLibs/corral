@@ -118,7 +118,7 @@ let prepare_host_paths (p : Policy.t) : Policy.t =
       (* Extra host skill dirs (container backends): absolute, and only
          those that exist, so their binds cannot fail. *)
       let skills_host =
-        List.filter Sys.file_exists
+        Apptainer.skill_entries
           (List.map (fun d -> if Filename.is_relative d then home ^ "/" ^ d else d) a.skills_host)
       in
       { a with config_host = Some config_host; skills_host }

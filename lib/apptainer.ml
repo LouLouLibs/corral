@@ -99,13 +99,15 @@ let julia_in_tools (p : Policy.t) =
 
 (* --- binds --------------------------------------------------------- *)
 
-(* An agent's extra host skill dirs (skillsHost, resolved), each bound
-   read-only at /var/lib/corral-skills/<agent>/<i>. *)
+(* An agent's extra host skills (skillsHost, resolved to one path per
+   skill), each bound read-only at /var/lib/corral-skills/<agent>/<name>. *)
+let skills_mount (a : Policy.agent) = "/var/lib/corral-skills/" ^ a.name
+
 let skill_binds (p : Policy.t) (a : Policy.agent) =
   if p.auth <> Policy.Bind then []
   else
-    List.mapi
-      (fun i src -> (src, Printf.sprintf "/var/lib/corral-skills/%s/%d" a.name i))
+    List.map
+      (fun src -> (src, skills_mount a ^ "/" ^ Filename.basename src))
       (List.filter (fun d -> not (Filename.is_relative d)) a.skills_host)
 
 let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
@@ -302,7 +304,24 @@ let gitconfig (p : Policy.t) =
 
 let words l = String.concat " " (List.map q l)
 
-let with_host_configs ?(exists = Sys.file_exists) ~home (p : Policy.t) : Policy.t =
+(* The skills in the host dirs [dirs]: one path per skill (an entry that
+   is, or links to, a directory), first name wins. A path may be a link:
+   its bind follows it, so a skill that links outside its dir still
+   arrives whole. *)
+let skill_entries ?(list_dir = fun d -> try Array.to_list (Sys.readdir d) with Sys_error _ -> [])
+    ?(is_dir = fun p -> try Sys.is_directory p with Sys_error _ -> false) dirs =
+  let seen = Hashtbl.create 8 in
+  List.concat_map
+    (fun d ->
+      List.filter_map
+        (fun n ->
+          let path = Filename.concat d n in
+          if n = "" || n.[0] = '.' || Hashtbl.mem seen n || not (is_dir path) then None
+          else (Hashtbl.add seen n (); Some path))
+        (List.sort compare (list_dir d)))
+    dirs
+
+let with_host_configs ?list_dir ?is_dir ~home (p : Policy.t) : Policy.t =
   if p.auth <> Policy.Bind || home = "" then p
   else
     let set (a : Policy.agent) =
@@ -312,7 +331,7 @@ let with_host_configs ?(exists = Sys.file_exists) ~home (p : Policy.t) : Policy.
         | None -> { a with config_host = Some (Filename.concat home a.config_dir) }
       in
       let skills_host =
-        List.filter exists
+        skill_entries ?list_dir ?is_dir
           (List.map (fun d -> if Filename.is_relative d then Filename.concat home d else d) a.skills_host)
       in
       { a with skills_host }
@@ -414,7 +433,7 @@ for d in %s/*/; do
   n="$(basename "$d")"; rm -rf "${sk:?}/$n"; cp -r "$d" "$sk/$n"; chmod -R u+w "$sk/$n"
 done
 |}
-       (words (List.map snd (skill_binds p a)))
+       (if skill_binds p a = [] then "" else q (skills_mount a))
        (q (etc ^ "/skills")));
   add
     {|out="$config_dir/$instructions"

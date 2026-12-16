@@ -51,8 +51,9 @@ That dir is rebuilt at each start. It also links the skills in the host's
 `~/<configDir>/skills` when the config is bound (`auth = 'bind`), so your
 own skills come along, read-only. A skill the cage writes there itself is
 kept. An agent's `skillsHost` adds more host dirs of skills (relative to
-`$HOME`; missing ones are skipped), each bound read-only at
-`/var/lib/corral-skills/<agent>/<i>`. For codex it defaults to
+`$HOME`; missing ones are skipped). Each skill in them is bound
+read-only on its own at `/var/lib/corral-skills/<agent>/<name>`, so a skill
+that is a link to somewhere else on the host still arrives. For codex it defaults to
 `[".codex/skills"]`, where codex keeps your skills even when `CODEX_HOME`
 points elsewhere.
 
