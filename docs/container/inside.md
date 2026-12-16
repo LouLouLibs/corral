@@ -47,13 +47,16 @@ commands; the agent's instructions file explains them.
 - **Messages:** `corral-pane msg <agent> "..."`. They are delivered into the
   receiving agent's context by its hooks. For claude, the `claude` shim loads
   `/etc/corral/claude-settings.json`. For codex, `init.sh` writes
-  `$CODEX_HOME/hooks.json`, and codex asks once to trust it.
+  `$CODEX_HOME/hooks.json` (your own entries there are kept), and codex
+  asks once to trust it. Codex gets its mail when a turn starts; claude
+  also after each tool call and before it stops.
 - **Panes:** `corral-pane open --label tests -- make test` opens a rex pane
   next to the user's, holding a new shell in the cage. This needs
   `corral apptainer shell` to have been run from rex: that starts a broker on
   the rex host (log: `<state dir>/apptainer/panes/broker.log`). The broker
-  types only into panes it opened. An idle agent in such a pane is woken by
-  a one-line `[corral] … new message` prompt.
+  types only into panes it opened, each marked by a nonce in its `srun`.
+  An idle claude in such a pane is woken by a fixed one-line prompt that
+  bash would ignore (`: corral - you have new messages …`).
 
 Design and limits: [docs/dev/panes.md](../dev/panes.md).
 

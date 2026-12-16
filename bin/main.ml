@@ -831,7 +831,19 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   if p.apptainer.panes.enable then begin
     Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.client_name) Panes.client_script;
     Util.write_file ~perm:0o644 (etc_dir ^ "/claude-settings.json") Panes.claude_settings;
-    Util.write_file ~perm:0o644 (etc_dir ^ "/codex-hooks.json") Panes.codex_hooks
+    Util.write_file ~perm:0o644 (etc_dir ^ "/codex-hooks.json") Panes.codex_hooks;
+    (* Host dirs for the mailbox and bus mounts, and their mount points
+       in $S/run (cage-writable: whatever the cage left there, a link
+       included, is replaced by a real directory). *)
+    List.iter (fun d -> Util.mkdir_p ~perm:0o700 d) (Panes.host_dirs ~s);
+    List.iter
+      (fun d ->
+        (match Unix.lstat d with
+         | st when st.st_kind = Unix.S_DIR -> ()
+         | _ -> Unix.unlink d
+         | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+        Util.mkdir_p ~perm:0o700 d)
+      ((s ^ "/run/panes") :: Panes.mount_points ~s)
   end;
   (* Home-state files (e.g. an agent's login state next to its config
      dir): seeded once from the host's $HOME, as the microVM launcher
@@ -1164,8 +1176,9 @@ let do_apptainer args =
           exit 2
     in
     (* In rex, with the agent bus on: make sure the pane broker runs,
-       and tell the cage shell its pane id (its bus address). The broker
-       never types into this pane: it can return to a host shell. *)
+       and tell the cage shell its pane id (the registry's [pane]). The
+       broker never types into this pane: it can return to a host shell,
+       and it has no nonce. *)
     let pane =
       match Sys.getenv_opt "REX_BLOCK" with
       | Some b when p.apptainer.panes.enable && b <> "" && Panes.is_name b -> Some b

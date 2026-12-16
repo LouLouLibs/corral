@@ -107,7 +107,8 @@ in this container, and with the user's terminal (rex).
   `send`/`key` type into it; `close` closes it. To work with another
   agent, start one in a pane: `corral-pane open --label reviewer -- claude`
   (or `codex`). Then message it: `corral-pane msg reviewer "..."`. An idle
-  agent in a pane is woken by a one-line `[corral] … new message` prompt.
+  claude in a pane is woken by a one-line `: corral - you have new
+  messages …` prompt; codex reads its mail when its next turn starts.
 - Everything runs in this container: nothing reaches the host. Close the
   panes you opened when you are done.
 |};

@@ -2,39 +2,57 @@
 
    Two layers:
    - the bus, in the cage at /run/corral/bus: messages between agents,
-     delivered by each harness's hooks (all in [client_script]);
+     delivered into each agent's context by its harness's hooks (all in
+     [client_script]);
    - panes: a broker on the user's rex host serves a few pane verbs over
-     a file mailbox in /run/corral/panes, and rings a doorbell in idle
-     panes that have mail.
+     a file mailbox (/run/corral/panes/{req,rep}), and rings a doorbell in
+     idle panes whose agent has mail.
 
-   The broker types only into panes it opened itself, whose program is a
-   shell in the cage; never into the user's panes. *)
+   Trust boundary. The cage runs as the user and can rewrite anything it
+   can see. So the mailbox and the bus are separate bind mounts whose host
+   parents ($S/mbox, $S/bus) the cage cannot reach: it cannot swap a
+   mount point for a link. Inside them it controls every entry, so the
+   broker only ever renames, unlinks and reads leaf names it has checked,
+   and writes only through files it created itself in $S/mbox/work.
+
+   The broker types only into panes it opened: each pane's host-side srun
+   carries a nonce, checked before every keystroke. *)
 
 let version = 1
 
 (* --- paths --------------------------------------------------------------- *)
 
-(* In the cage. /run/corral is $S/run on the host. *)
+(* In the cage. *)
 let cage_dir = Apptainer.run_dir ^ "/panes"
+let cage_req = cage_dir ^ "/req"
+let cage_rep = cage_dir ^ "/rep"
 let cage_bus = Apptainer.run_dir ^ "/bus"
 
-(* On the host, under the session dir [s]. [run_dir] is what the cage sees;
-   [host_dir] is the broker's own, never mounted in the cage. *)
-let run_dir ~s = s ^ "/run/panes"
-let req_dir ~s = run_dir ~s ^ "/req"
-let rep_dir ~s = run_dir ~s ^ "/rep"
-let alive_file ~s = run_dir ~s ^ "/broker.alive"
-let bus_dir ~s = s ^ "/run/bus"
-let host_dir ~s = s ^ "/panes"
+(* On the host, under the session dir [s]. *)
+let mbox ~s = s ^ "/mbox"
+let req_dir ~s = mbox ~s ^ "/req"  (* bound at cage_req *)
+let rep_dir ~s = mbox ~s ^ "/rep"  (* bound at cage_rep *)
+let work_dir ~s = mbox ~s ^ "/work"  (* host only *)
+let bus_dir ~s = s ^ "/bus"  (* bound at cage_bus *)
+let host_dir ~s = s ^ "/panes"  (* host only *)
 let state_file ~s = host_dir ~s ^ "/state.json"
 let lock_file ~s = host_dir ~s ^ "/broker.lock"
 let log_file ~s = host_dir ~s ^ "/broker.log"
+let alive_name = ".alive"
+
+(* The mounts, for Apptainer.binds: host dir, cage dir. Their mount points
+   ($S/run/panes/{req,rep}, $S/run/bus) must exist before the instance
+   starts. *)
+let mounts ~s = [ (req_dir ~s, cage_req); (rep_dir ~s, cage_rep); (bus_dir ~s, cage_bus) ]
+let mount_points ~s = [ s ^ "/run/panes/req"; s ^ "/run/panes/rep"; s ^ "/run/bus" ]
+let host_dirs ~s = [ req_dir ~s; rep_dir ~s; work_dir ~s; bus_dir ~s; host_dir ~s ]
 
 let client_name = "corral-pane"
 
 (* --- validation ------------------------------------------------------------ *)
 
 let is_alnum c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+let is_digit c = c >= '0' && c <= '9'
 
 (* An id or label: starts with a letter or digit, so it can never read as
    a flag. *)
@@ -45,6 +63,20 @@ let is_name ?(max = 80) s =
 let is_key s =
   String.length s > 0 && String.length s <= 24 && is_alnum s.[0]
   && String.for_all (fun c -> is_alnum c || c = '+' || c = '-' || c = '_' || c = '[' || c = ']') s
+
+(* A request or message id, as the client makes them: digits-digits. *)
+let is_id s =
+  let n = String.length s in
+  n >= 3 && n <= 48
+  &&
+  match String.index_opt s '-' with
+  | Some i when i > 0 && i < n - 1 ->
+      String.for_all is_digit (String.sub s 0 i) && String.for_all is_digit (String.sub s (i + 1) (n - i - 1))
+  | _ -> false
+
+(* "<id>.json" -> id *)
+let id_of_file name =
+  match Filename.chop_suffix_opt ~suffix:".json" name with Some id when is_id id -> Some id | _ -> None
 
 let max_request = 80 * 1024
 let max_text = 64 * 1024
@@ -63,15 +95,30 @@ type request =
   | Read of { target : string; lines : int option }
   | Close of { target : string }
 
-let request_of_json (j : Yojson.Safe.t) : (string * request, string) result =
+type envelope = { id : string; deadline : float option; request : request }
+
+(* Error codes, for scripts and MCP tools. *)
+type code = Bad_request | Not_found | Ambiguous | Limit | Not_ours | Rex | Expired | Duplicate
+
+let code_name = function
+  | Bad_request -> "bad_request"
+  | Not_found -> "not_found"
+  | Ambiguous -> "ambiguous"
+  | Limit -> "limit"
+  | Not_ours -> "not_ours"
+  | Rex -> "rex"
+  | Expired -> "expired"
+  | Duplicate -> "duplicate"
+
+let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
   let field k = match j with `Assoc l -> List.assoc_opt k l | _ -> None in
   let str k = match field k with Some (`String s) -> Some s | _ -> None in
   let ( let* ) = Result.bind in
-  let opt_name what k =
+  let name ?(max = 80) what k =
     match str k with
     | None | Some "" -> Ok None
-    | Some v when is_name ~max:80 v -> Ok (Some v)
-    | Some _ -> Error (what ^ ": a letter or digit, then letters, digits, - _ . :")
+    | Some v when is_name ~max v -> Ok (Some v)
+    | Some _ -> Error (Printf.sprintf "%s: a letter or digit, then letters, digits, - _ . : (at most %d)" what max)
   in
   let target () =
     match str "target" with
@@ -85,21 +132,15 @@ let request_of_json (j : Yojson.Safe.t) : (string * request, string) result =
     | Some (`Int v) -> Error (Printf.sprintf "protocol version %d; this broker speaks %d" v version)
     | _ -> Error "v missing"
   in
-  let* id =
-    match str "id" with
-    | Some i when is_name ~max:64 i -> Ok i
-    | _ -> Error "id missing"
+  let* id = match str "id" with Some i when is_id i -> Ok i | _ -> Error "id missing" in
+  let deadline =
+    match field "deadline" with Some (`Int d) -> Some (float_of_int d) | Some (`Float d) -> Some d | _ -> None
   in
-  let* r =
+  let* request =
     match str "verb" with
     | Some "open" ->
-        let* label =
-          match str "label" with
-          | None | Some "" -> Ok None
-          | Some v when is_name ~max:40 v -> Ok (Some v)
-          | Some _ -> Error "label: a letter or digit, then letters, digits, - _ . : (at most 40)"
-        in
-        let* from = opt_name "from" "from" in
+        let* label = name ~max:40 "label" "label" in
+        let* from = name "from" "from" in
         let* place =
           match str "place" with
           | None | Some "" | Some "right" -> Ok Right
@@ -110,8 +151,8 @@ let request_of_json (j : Yojson.Safe.t) : (string * request, string) result =
         let* command =
           match str "command" with
           | None | Some "" -> Ok None
-          | Some c when String.length c <= max_command -> Ok (Some c)
-          | Some _ -> Error "command: at most 4 KiB"
+          | Some c when String.length c <= max_command && not (String.contains c '\000') -> Ok (Some c)
+          | Some _ -> Error "command: at most 4 KiB, no NUL"
         in
         Ok (Open { label; place; from; command })
     | Some "ls" -> Ok List
@@ -119,8 +160,8 @@ let request_of_json (j : Yojson.Safe.t) : (string * request, string) result =
         let* target = target () in
         let* text =
           match str "text" with
-          | Some t when String.length t <= max_text -> Ok t
-          | Some _ -> Error "text: at most 64 KiB"
+          | Some t when String.length t <= max_text && not (String.contains t '\000') -> Ok t
+          | Some _ -> Error "text: at most 64 KiB, no NUL"
           | None -> Error "text missing"
         in
         let submit = match field "submit" with Some (`Bool b) -> b | _ -> false in
@@ -150,16 +191,28 @@ let request_of_json (j : Yojson.Safe.t) : (string * request, string) result =
     | Some v -> Error ("unknown verb " ^ v)
     | None -> Error "verb missing"
   in
-  Ok (id, r)
+  Ok { id; deadline; request }
+
+let reply_ok ~id fields =
+  Yojson.Safe.to_string (`Assoc ([ "v", `Int version; "id", `String id; "ok", `Bool true ] @ fields))
+
+let reply_err ~id code e =
+  Yojson.Safe.to_string
+    (`Assoc
+      [ "v", `Int version; "id", `String id; "ok", `Bool false; "code", `String (code_name code);
+        "error", `String e ])
 
 (* --- what the broker runs ------------------------------------------------------ *)
 
 let q = Filename.quote
 
+let nonce_env = "CORRAL_PANE_NONCE"
+
 (* The program of a pane: a login shell in the cage, in the job, told its
-   own pane id ($REX_BLOCK, which rex sets) and label. Run with
-   --shell=none, so the pane closes when it ends. *)
-let pane_script ~jobid ~instance ~label ~command =
+   pane id ($REX_BLOCK, which rex sets) and label. The nonce rides in the
+   srun's own argv, where the broker checks it. Run with --shell=none, so
+   the pane closes when the srun ends. *)
+let pane_script ~jobid ~instance ~nonce ~label ~command =
   let inner =
     match command with
     | None -> "/bin/bash -l"
@@ -167,15 +220,16 @@ let pane_script ~jobid ~instance ~label ~command =
   in
   Printf.sprintf
     "exec srun --overlap --jobid %s --pty apptainer exec --cleanenv \
-     --env \"CORRAL_PANE=$REX_BLOCK\" %s${COLORTERM:+--env COLORTERM=\"$COLORTERM\"} \
+     --env %s --env \"CORRAL_PANE=$REX_BLOCK\" %s${COLORTERM:+--env COLORTERM=\"$COLORTERM\"} \
      --pwd /work %s %s"
     (q jobid)
+    (q (nonce_env ^ "=" ^ nonce))
     (match label with Some l -> "--env " ^ q ("CORRAL_LABEL=" ^ l) ^ " " | None -> "")
     (q ("instance://" ^ instance))
     inner
 
-(* rex argv, without the leading "rex". *)
-let open_args ~jobid ~instance ~anchor ~session ~label ~place ~command =
+(* rex argv, without the leading "rex". No anchor: a tab in [session]. *)
+let open_args ~jobid ~instance ~nonce ~anchor ~session ~label ~place ~command =
   let where =
     match (place, anchor) with
     | Tab, _ | _, None -> [ "run"; "-s"; session ]
@@ -185,34 +239,38 @@ let open_args ~jobid ~instance ~anchor ~session ~label ~place ~command =
   where
   @ [ "--focus=false"; "--shell=none"; "--json" ]
   @ (match label with Some l -> [ "--label"; l ] | None -> [])
-  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~label ~command ]
+  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]
 
 let send_args ~block ~text = [ "send"; "-b"; block; "--"; text ]
 let key_args ~block ~keys = [ "send-key"; "-b"; block; "--" ] @ keys
 
-(* --- the doorbell ----------------------------------------------------------------- *)
+(* A pane's foreground process is ours: srun into [jobid], into
+   [instance], with the pane's [nonce]. The user's own `corral apptainer
+   shell` pane has no nonce. *)
+let is_pane_argv ~jobid ~instance ~nonce argv =
+  (match argv with a :: _ -> Filename.basename a = "srun" | [] -> false)
+  && (let rec has = function "--jobid" :: j :: _ when j = jobid -> true | _ :: r -> has r | [] -> false in
+      has argv)
+  && List.mem ("instance://" ^ instance) argv
+  && List.mem (nonce_env ^ "=" ^ nonce) argv
 
-let sanitize ?(max = 40) s =
-  let b = Buffer.create (String.length s) in
-  String.iter (fun c -> if Buffer.length b < max && c >= ' ' && c <= '~' then Buffer.add_char b c) s;
+let random_nonce () =
+  let b = Buffer.create 16 in
+  for _ = 1 to 16 do
+    Buffer.add_char b "0123456789abcdef".[Random.int 16]
+  done;
   Buffer.contents b
 
-let doorbell_line ~count ~senders =
-  let senders = List.filter (( <> ) "") (List.sort_uniq compare (List.map (fun s -> sanitize s) senders)) in
-  let from =
-    match senders with
-    | [] -> ""
-    | l when List.length l <= 3 -> " from " ^ String.concat ", " l
-    | l ->
-        Printf.sprintf " from %s and %d more"
-          (String.concat ", " (List.filteri (fun i _ -> i < 2) l))
-          (List.length l - 2)
-  in
-  Printf.sprintf "[corral] %d new message%s%s. They are in your context; if not, run corral-pane inbox."
-    count (if count = 1 then "" else "s") from
+(* --- the doorbell ----------------------------------------------------------------- *)
 
-(* program_status records -> the state a doorbell cares about. blocked
-   and working win over the rest, as in agentbus. *)
+(* Fixed text, safe wherever it lands: to an agent it is a prompt; to
+   bash, `:` with plain words (no globs, quotes, ; & | $ or backticks)
+   does nothing. It names no sender: nothing a cage writes reaches it. *)
+let doorbell_line =
+  ": corral - you have new messages from other agents - they are in your context, or run corral-pane inbox"
+
+(* program_status records -> what a doorbell cares about. Only a reported
+   [idle] rings: [done] may be a harness that has exited. *)
 let pane_state (j : Yojson.Safe.t) =
   let states =
     match j with
@@ -229,46 +287,55 @@ let pane_state (j : Yojson.Safe.t) =
   in
   if List.mem "blocked" states then `Blocked
   else if List.mem "working" states then `Working
-  else if List.exists (fun s -> s = "idle" || s = "done") states then `Idle
+  else if List.mem "idle" states then `Idle
   else `Unknown
 
-(* --- reading files the cage wrote --------------------------------------------------- *)
+(* --- files the cage wrote ------------------------------------------------------------- *)
 
-(* A regular file of ours, not a link, at most [max] bytes, younger than
-   [max_age] seconds when given. *)
+(* [dir] itself is a real directory, not a link. *)
+let is_real_dir dir = match Unix.lstat dir with st -> st.st_kind = Unix.S_DIR | exception Unix.Unix_error _ -> false
+
+(* A regular file of ours, not a link, at most [max] bytes, at most
+   [max_age] seconds old. No O_NOFOLLOW in Unix: lstat the name, open it,
+   and check the open file is the same inode. *)
 let read_untrusted ?max_age:age ~max path =
-  (* No O_NOFOLLOW in Unix: lstat the name, open it, and check that the
-     open file is the same inode, so a link swapped in between is caught. *)
   match Unix.lstat path with
   | exception Unix.Unix_error _ -> Error "unreadable"
   | lst when lst.st_kind <> Unix.S_REG -> Error "not a regular file"
   | lst -> (
-  match Unix.openfile path [ Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC ] 0 with
-  | exception Unix.Unix_error _ -> Error "unreadable"
-  | fd ->
-      Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
-      let st = Unix.fstat fd in
-      if st.st_kind <> Unix.S_REG || st.st_ino <> lst.st_ino || st.st_dev <> lst.st_dev then
-        Error "not a regular file"
-      else if st.st_uid <> Unix.getuid () then Error "not ours"
-      else if st.st_size > max then Error "too large"
-      else if (match age with Some a -> Unix.gettimeofday () -. st.st_mtime > a | None -> false) then Error "stale"
-      else begin
-        let buf = Bytes.create st.st_size in
-        let rec go off =
-          if off < st.st_size then
-            let n = Unix.read fd buf off (st.st_size - off) in
-            if n = 0 then off else go (off + n)
-          else off
-        in
-        let n = go 0 in
-        Ok (Bytes.sub_string buf 0 n)
-      end)
+      match Unix.openfile path [ Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC ] 0 with
+      | exception Unix.Unix_error _ -> Error "unreadable"
+      | fd ->
+          Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
+          let st = Unix.fstat fd in
+          if st.st_kind <> Unix.S_REG || st.st_ino <> lst.st_ino || st.st_dev <> lst.st_dev then
+            Error "not a regular file"
+          else if st.st_uid <> Unix.getuid () then Error "not ours"
+          else if st.st_size > max then Error "too large"
+          else if match age with Some a -> Unix.gettimeofday () -. st.st_mtime > a | None -> false then
+            Error "stale"
+          else begin
+            let buf = Bytes.create st.st_size in
+            let rec go off =
+              if off < st.st_size then
+                let n = Unix.read fd buf off (st.st_size - off) in
+                if n = 0 then off else go (off + n)
+              else off
+            in
+            Ok (Bytes.sub_string buf 0 (go 0))
+          end)
 
-let write_atomic ~dir ~name text =
-  let tmp = Filename.concat dir ("." ^ name ^ ".tmp") in
-  Util.write_file ~perm:0o600 tmp text;
-  Unix.rename tmp (Filename.concat dir name)
+(* Write [text] to a new file in the host-only [work] dir (O_EXCL: never
+   through an existing name), then rename it over [dir]/[name]. rename
+   replaces whatever entry is there, a link included, without following
+   it. *)
+let publish ~work ~dir ~name text =
+  let tmp = Filename.concat work (Printf.sprintf ".%d-%d-%s" (Unix.getpid ()) (Random.bits ()) name) in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL; Unix.O_CLOEXEC ] 0o600 in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+      ignore (Unix.write_substring fd text 0 (String.length text)));
+  try Unix.rename tmp (Filename.concat dir name)
+  with e -> (try Unix.unlink tmp with Unix.Unix_error _ -> ()); raise e
 
 (* --- rex -------------------------------------------------------------------------------- *)
 
@@ -288,7 +355,7 @@ let rex_json args =
 
 let assoc k = function `Assoc l -> List.assoc_opt k l | _ -> None
 
-(* Block ids rex still has in [session]. None: rex did not answer. *)
+(* Block ids rex has in [session]. None: rex did not answer. *)
 let live_blocks ~session =
   match rex_json [ "block"; "ls"; "-s"; session; "--json" ] with
   | Error _ -> None
@@ -298,36 +365,33 @@ let live_blocks ~session =
           Some (List.filter_map (fun b -> match assoc "block_id" b with Some (`String id) -> Some id | _ -> None) bs)
       | _ -> None)
 
-(* [argv] is an srun into [jobid]. *)
-let is_srun_into ~jobid argv =
-  (match argv with a :: _ -> Filename.basename a = "srun" | [] -> false)
-  &&
-  let rec has = function "--jobid" :: j :: _ when j = jobid -> true | _ :: r -> has r | [] -> false in
-  has argv
-
-(* Is [block]'s foreground process our srun into [jobid]? The broker runs
-   where rex does, so /proc tells. *)
-let is_ours ~jobid ~block =
+(* The argv of [block]'s foreground process. The broker runs where rex
+   does, so /proc tells. Error: rex did not answer. *)
+let foreground_argv ~block =
   match rex_json [ "block"; "call"; "-b"; block; "process" ] with
-  | Error _ -> false
+  | Error e -> Error e
   | Ok j -> (
       match Option.bind (assoc "foreground" j) (assoc "pid") with
       | Some (`Int pid) -> (
           match Util.read_proc_opt (Printf.sprintf "/proc/%d/cmdline" pid) with
-          | Some c -> is_srun_into ~jobid (List.filter (( <> ) "") (String.split_on_char '\000' c))
-          | None -> false)
-      | _ -> false)
+          | Some c -> Ok (List.filter (( <> ) "") (String.split_on_char '\000' c))
+          | None -> Ok [])
+      | _ -> Ok [])
 
 (* --- broker state (host only) ----------------------------------------------------------- *)
 
-type pane = { id : string; label : string; created : float }
+type pane = { pid : string; label : string; nonce : string; created : float }
 
 let state_to_json panes =
   `Assoc
-    [ "panes",
+    [ "v", `Int version;
+      "panes",
       `List
         (List.map
-           (fun p -> `Assoc [ "id", `String p.id; "label", `String p.label; "created", `Float p.created ])
+           (fun p ->
+             `Assoc
+               [ "id", `String p.pid; "label", `String p.label; "nonce", `String p.nonce;
+                 "created", `Float p.created ])
            panes) ]
 
 let state_of_json j =
@@ -335,13 +399,75 @@ let state_of_json j =
   | Some (`List ps) ->
       List.filter_map
         (fun p ->
-          match (assoc "id" p, assoc "label" p) with
-          | Some (`String id), Some (`String label) ->
+          match (assoc "id" p, assoc "label" p, assoc "nonce" p) with
+          | Some (`String pid), Some (`String label), Some (`String nonce) when is_name pid ->
               let created = match assoc "created" p with Some (`Float f) -> f | _ -> 0. in
-              Some { id; label; created }
+              Some { pid; label; nonce; created }
           | _ -> None)
         ps
   | _ -> []
+
+(* --- the agent registry, as the broker reads it -------------------------------------------- *)
+
+(* The agents whose registration names [pane]: their ids. Read through
+   checked names only; the bus is the cage's. *)
+let agents_in_pane ~bus ~pane =
+  let dir = Filename.concat bus "agents" in
+  if not (is_real_dir dir) then []
+  else
+    List.filter_map
+      (fun f ->
+        match Filename.chop_suffix_opt ~suffix:".json" f with
+        | Some id when is_name id -> (
+            match read_untrusted ~max:4096 (Filename.concat dir f) with
+            | Error _ -> None
+            | Ok t -> (
+                match Yojson.Safe.from_string t with
+                | exception _ -> None
+                | j -> (
+                    match (assoc "id" j, assoc "pane" j) with
+                    | Some (`String i), Some (`String p) when i = id && p = pane -> Some id
+                    | _ -> None)))
+        | _ -> None)
+      (try Array.to_list (Sys.readdir dir) with Sys_error _ -> [])
+
+(* Unread messages for [agent]: a count, capped. Every component checked
+   to be a real directory. *)
+let unread ~bus ~agent =
+  let inbox = Filename.concat bus "inbox" in
+  let mine = Filename.concat inbox agent in
+  let fresh = Filename.concat mine "new" in
+  if not (is_name agent && is_real_dir inbox && is_real_dir mine && is_real_dir fresh) then (0, None)
+  else
+    let ids =
+      List.filter_map id_of_file (try Array.to_list (Sys.readdir fresh) with Sys_error _ -> [])
+    in
+    (min 99 (List.length ids), List.fold_left (fun acc i -> if Some i > acc then Some i else acc) None ids)
+
+(* --- job liveness ---------------------------------------------------------------------------- *)
+
+let live_states = [ "RUNNING"; "PENDING"; "CONFIGURING"; "COMPLETING"; "SUSPENDED"; "RESIZING" ]
+
+(* What `squeue -h -j J -o %T` (stdout and stderr together, exit code)
+   says about the job. *)
+let job_state ~code ~out =
+  let out = String.trim out in
+  let has sub =
+    let n = String.length sub and h = String.length out in
+    let rec go i = i + n <= h && (String.sub out i n = sub || go (i + 1)) in
+    go 0
+  in
+  if code = 0 then if List.mem out live_states then `Alive else `Ended
+  else if has "Invalid job id" then `Ended
+  else `Unknown
+
+let job_alive jobid =
+  match
+    Util.subprocess_capture_stdout ~stdin_dev_null:true ~prog:"sh"
+      ~args:[| "sh"; "-c"; "timeout 20 squeue -h -j \"$1\" -o %T 2>&1"; "sh"; jobid |] ()
+  with
+  | Unix.WEXITED code, out -> job_state ~code ~out
+  | _ -> `Unknown
 
 (* --- the broker ---------------------------------------------------------------------------- *)
 
@@ -353,9 +479,6 @@ type config = {
   max_panes : int;
 }
 
-let ok fields = Yojson.Safe.to_string (`Assoc (("ok", `Bool true) :: fields))
-let err e = Yojson.Safe.to_string (`Assoc [ "ok", `Bool false; "error", `String e ])
-
 let log fmt =
   Printf.ksprintf
     (fun m ->
@@ -363,18 +486,9 @@ let log fmt =
       Printf.eprintf "%02d:%02d:%02d %s\n%!" t.tm_hour t.tm_min t.tm_sec m)
     fmt
 
-let list_dir d = try Array.to_list (Sys.readdir d) with Sys_error _ -> []
-let visible names = List.sort compare (List.filter (fun n -> n <> "" && n.[0] <> '.') names)
-
-let job_alive jobid =
-  match
-    Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"squeue"
-      ~args:[| "squeue"; "-h"; "-j"; jobid; "-o"; "%T" |] ()
-  with
-  | Unix.WEXITED 0, out -> String.trim out <> ""
-  | _ -> true (* squeue unreachable: keep going *)
-
-(* Take the session's broker lock, or None when another broker holds it. *)
+(* Take the session's broker lock, or None when another broker holds it.
+   The state dir is on NFS with server-side locks (local_lock=none), so
+   the lock holds across hosts. *)
 let take_lock ~s =
   Util.mkdir_p ~perm:0o700 (host_dir ~s);
   let fd = Unix.openfile (lock_file ~s) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o600 in
@@ -384,105 +498,133 @@ let take_lock ~s =
       Unix.ftruncate fd 0;
       ignore (Unix.write_substring fd me 0 (String.length me));
       Some fd
-  | exception Unix.Unix_error _ -> Unix.close fd; None
+  | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EACCES), _, _) -> Unix.close fd; None
 
 let broker (c : config) =
   let s = c.s in
+  Random.self_init ();
   (match take_lock ~s with Some _ -> () | None -> log "another broker holds %s" (lock_file ~s); exit 0);
-  List.iter (fun d -> Util.mkdir_p ~perm:0o700 d) [ req_dir ~s; rep_dir ~s ];
+  List.iter
+    (fun d -> Util.mkdir_p ~perm:0o700 d)
+    [ req_dir ~s; rep_dir ~s; work_dir ~s; bus_dir ~s ];
+  let work = work_dir ~s in
   let session =
     match rex_json [ "block"; "inspect"; c.home_pane; "--json" ] with
     | Ok j -> (match assoc "session_id" j with Some (`String sid) -> sid | _ -> c.home_pane)
     | Error _ -> c.home_pane
   in
-  log "broker: job %s, instance %s, home pane %s, session %s" c.jobid c.instance c.home_pane session;
-  (* Panes from before a restart: only those still ours. *)
+  log "broker v%d: job %s, instance %s, home pane %s, session %s" version c.jobid c.instance c.home_pane session;
+  let ours p =
+    match foreground_argv ~block:p.pid with
+    | Ok argv -> if is_pane_argv ~jobid:c.jobid ~instance:c.instance ~nonce:p.nonce argv then `Yes else `No
+    | Error _ -> `Unknown
+  in
+  (* Panes from before a restart: keep those still ours, and those rex
+     could not tell about (each use checks again). *)
   let panes =
     ref
       (match Util.read_file_opt (state_file ~s) with
        | Some t -> (
-           try List.filter (fun p -> is_ours ~jobid:c.jobid ~block:p.id) (state_of_json (Yojson.Safe.from_string t))
-           with _ -> [])
+           try List.filter (fun p -> ours p <> `No) (state_of_json (Yojson.Safe.from_string t)) with _ -> [])
        | None -> [])
   in
-  let save () = Util.write_file ~perm:0o600 (state_file ~s) (Yojson.Safe.to_string (state_to_json !panes)) in
+  let save () =
+    let tmp = state_file ~s ^ ".tmp" in
+    Util.write_file ~perm:0o600 tmp (Yojson.Safe.to_string (state_to_json !panes));
+    Unix.rename tmp (state_file ~s)
+  in
   save ();
   let prune () =
     match live_blocks ~session with
     | None -> ()
     | Some live ->
         let before = List.length !panes in
-        panes := List.filter (fun p -> List.mem p.id live) !panes;
+        panes := List.filter (fun p -> List.mem p.pid live) !panes;
         if List.length !panes <> before then save ()
   in
   let find t =
-    match List.find_opt (fun p -> p.id = t) !panes with
+    match List.find_opt (fun p -> p.pid = t) !panes with
     | Some p -> Ok p
     | None -> (
         match List.filter (fun p -> p.label = t) !panes with
         | [ p ] -> Ok p
-        | [] -> Error (Printf.sprintf "no pane %s that corral-pane opened (see corral-pane ls)" t)
-        | _ -> Error (Printf.sprintf "label %s names several panes; use its id" t))
+        | [] -> Error (Not_found, Printf.sprintf "no pane %s that corral-pane opened (see corral-pane ls)" t)
+        | _ -> Error (Ambiguous, Printf.sprintf "label %s names several panes; use its id" t))
   in
-  (* Every keystroke: only into a pane whose foreground is still our srun. *)
-  let guarded t f =
+  (* Every verb on a pane: only while its foreground is still ours. *)
+  let guarded ~id t f =
     match find t with
-    | Error e -> err e
-    | Ok p ->
-        if is_ours ~jobid:c.jobid ~block:p.id then f p
-        else err ("pane " ^ p.id ^ " is no longer a shell in this cage")
+    | Error (code, e) -> reply_err ~id code e
+    | Ok p -> (
+        match ours p with
+        | `Yes -> f p
+        | `No -> reply_err ~id Not_ours ("pane " ^ p.pid ^ " is no longer a shell in this cage")
+        | `Unknown -> reply_err ~id Rex "rex did not answer")
   in
-  let handle = function
+  let handle ~id = function
     | List ->
         prune ();
-        ok [ "panes", `List (List.map (fun p -> `Assoc [ "id", `String p.id; "label", `String p.label ]) !panes) ]
+        reply_ok ~id
+          [ "panes", `List (List.map (fun p -> `Assoc [ "id", `String p.pid; "label", `String p.label ]) !panes) ]
     | Open { label; place; from; command } -> (
         prune ();
         if List.length !panes >= c.max_panes then
-          err (Printf.sprintf "at most %d panes (apptainer.panes.maxPanes)" c.max_panes)
+          reply_err ~id Limit (Printf.sprintf "at most %d panes (apptainer.panes.maxPanes)" c.max_panes)
         else if match label with Some l -> List.exists (fun p -> p.label = l) !panes | None -> false then
-          err "label already in use"
+          reply_err ~id Bad_request "label already in use"
         else
           let anchor =
             match from with
-            | None -> Ok (Some c.home_pane)
-            | Some f when f = c.home_pane -> Ok (Some c.home_pane)
-            | Some f -> Result.map (fun p -> Some p.id) (find f)
+            | None -> Ok c.home_pane
+            | Some f when f = c.home_pane -> Ok c.home_pane
+            | Some f -> Result.map (fun p -> p.pid) (find f)
           in
           match anchor with
-          | Error e -> err e
+          | Error (code, e) -> reply_err ~id code e
           | Ok anchor -> (
-              let run anchor =
-                rex_json (open_args ~jobid:c.jobid ~instance:c.instance ~anchor ~session ~label ~place ~command)
+              (* A gone anchor: a tab in the session. Decided before the
+                 call; an open is never retried, so one request is at most
+                 one pane. *)
+              let anchor =
+                match live_blocks ~session with Some live when not (List.mem anchor live) -> None | _ -> Some anchor
               in
-              (* The anchor may be gone: then a tab in the session. *)
-              let r = match run anchor with Error _ when anchor <> None && place <> Tab -> run None | r -> r in
-              match Result.map (assoc "block_ids") r with
-              | Ok (Some (`List (`String id :: _))) ->
-                  let label = Option.value label ~default:"" in
-                  panes := !panes @ [ { id; label; created = Unix.gettimeofday () } ];
-                  save ();
-                  log "opened %s %s" id label;
-                  ok [ "id", `String id; "label", `String label ]
-              | Ok _ -> err "rex gave no pane id"
-              | Error e -> err e))
+              let nonce = random_nonce () in
+              match
+                rex_json
+                  (open_args ~jobid:c.jobid ~instance:c.instance ~nonce ~anchor ~session ~label ~place ~command)
+              with
+              | Ok j -> (
+                  match assoc "block_ids" j with
+                  | Some (`List (`String pid :: _)) when is_name pid ->
+                      let label = Option.value label ~default:"" in
+                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday () } ];
+                      save ();
+                      log "opened %s %s" pid label;
+                      reply_ok ~id [ "pane", `String pid; "label", `String label ]
+                  | _ -> reply_err ~id Rex "rex gave no pane id")
+              | Error e -> reply_err ~id Rex e))
     | Send { target; text; submit } ->
-        guarded target (fun p ->
-            match rex (send_args ~block:p.id ~text) with
-            | Error e -> err e
-            | Ok _ when not submit -> ok []
+        guarded ~id target (fun p ->
+            match rex (send_args ~block:p.pid ~text) with
+            | Error e -> reply_err ~id Rex e
+            | Ok _ when not submit -> reply_ok ~id []
             | Ok _ -> (
-                (* Let a TUI take the text as a paste before Enter. *)
+                (* Let a TUI take the text as a paste before Enter, and
+                   check the pane again first. *)
                 Unix.sleepf 0.3;
-                match rex (key_args ~block:p.id ~keys:[ "enter" ]) with Ok _ -> ok [] | Error e -> err e))
+                match ours p with
+                | `Yes -> (
+                    match rex (key_args ~block:p.pid ~keys:[ "enter" ]) with
+                    | Ok _ -> reply_ok ~id []
+                    | Error e -> reply_err ~id Rex e)
+                | _ -> reply_err ~id Not_ours "the pane changed before Enter"))
     | Key { target; keys } ->
-        guarded target (fun p -> match rex (key_args ~block:p.id ~keys) with Ok _ -> ok [] | Error e -> err e)
-    | Read { target; lines } -> (
-        match find target with
-        | Error e -> err e
-        | Ok p -> (
-            match rex [ "capture"; "-b"; p.id; "--trim"; "--unwrap" ] with
-            | Error e -> err e
+        guarded ~id target (fun p ->
+            match rex (key_args ~block:p.pid ~keys) with Ok _ -> reply_ok ~id [] | Error e -> reply_err ~id Rex e)
+    | Read { target; lines } ->
+        guarded ~id target (fun p ->
+            match rex [ "capture"; "-b"; p.pid; "--trim"; "--unwrap" ] with
+            | Error e -> reply_err ~id Rex e
             | Ok text ->
                 let text =
                   match lines with
@@ -492,112 +634,126 @@ let broker (c : config) =
                       let k = List.length ls in
                       String.concat "\n" (List.filteri (fun i _ -> i >= k - n) ls)
                 in
-                ok [ "text", `String text ]))
-    | Close { target } -> (
-        match find target with
-        | Error e -> err e
-        | Ok p -> (
-            match rex [ "block"; "close"; p.id ] with
+                reply_ok ~id [ "text", `String text ])
+    | Close { target } ->
+        guarded ~id target (fun p ->
+            match rex [ "block"; "close"; p.pid ] with
             | Ok _ ->
-                panes := List.filter (fun x -> x.id <> p.id) !panes;
+                panes := List.filter (fun x -> x.pid <> p.pid) !panes;
                 save ();
-                ok []
-            | Error e -> err e))
+                reply_ok ~id []
+            | Error e -> reply_err ~id Rex e)
   in
-  (* One pass over req/: answer each request, oldest first. A reply goes
-     to rep/<id>.json, where <id> must be the request's own file name. *)
+  (* Request ids answered lately: a replayed id is refused. *)
+  let seen : (string, float) Hashtbl.t = Hashtbl.create 64 in
+  let pending () = List.filter_map id_of_file (try Array.to_list (Sys.readdir (req_dir ~s)) with Sys_error _ -> []) in
+  (* One pass over req/. Each request is claimed first, by renaming its
+     name into work/ (a link moves as a link); then read, answered, and
+     the claimed name unlinked. Only "<digits>-<digits>.json" names are
+     touched. *)
   let serve () =
     List.iter
-      (fun name ->
-        let path = Filename.concat (req_dir ~s) name in
-        let body = read_untrusted ~max_age ~max:max_request path in
-        (try Sys.remove path with Sys_error _ -> ());
-        let reply_to, answer =
-          match body with
-          | Error e -> (None, err e)
-          | Ok text -> (
-              match Yojson.Safe.from_string text with
-              | exception _ -> (None, err "bad JSON")
-              | j -> (
-                  match request_of_json j with
-                  | Error e -> ((match assoc "id" j with Some (`String i) when is_name ~max:64 i -> Some i | _ -> None), err e)
-                  | Ok (id, r) -> (Some id, handle r)))
-        in
-        match reply_to with
-        | Some id when Filename.chop_suffix_opt ~suffix:".json" name = Some id ->
-            (try write_atomic ~dir:(rep_dir ~s) ~name:(id ^ ".json") answer with _ -> ())
-        | _ -> log "dropped %s: %s" name answer)
-      (visible (list_dir (req_dir ~s)))
+      (fun id ->
+        let name = id ^ ".json" in
+        let claimed = Filename.concat work ("req-" ^ name) in
+        match Unix.rename (Filename.concat (req_dir ~s) name) claimed with
+        | exception Unix.Unix_error _ -> ()
+        | () ->
+            let answer =
+              if Hashtbl.mem seen id then reply_err ~id Duplicate "request id already used"
+              else
+                match read_untrusted ~max_age ~max:max_request claimed with
+                | Error e -> reply_err ~id Bad_request e
+                | Ok text -> (
+                    match Yojson.Safe.from_string text with
+                    | exception _ -> reply_err ~id Bad_request "bad JSON"
+                    | j -> (
+                        match request_of_json j with
+                        | Error e -> reply_err ~id Bad_request e
+                        | Ok env when env.id <> id -> reply_err ~id Bad_request "id does not match the file name"
+                        | Ok { deadline = Some d; _ } when Unix.gettimeofday () > d ->
+                            reply_err ~id Expired "the request expired before the broker got to it"
+                        | Ok env -> (
+                            Hashtbl.replace seen id (Unix.gettimeofday ());
+                            try handle ~id env.request
+                            with e -> reply_err ~id Rex ("broker error: " ^ Printexc.to_string e))))
+            in
+            (try Unix.unlink claimed with Unix.Unix_error _ -> ());
+            (try publish ~work ~dir:(rep_dir ~s) ~name answer with e -> log "reply %s: %s" id (Printexc.to_string e)))
+      (List.sort compare (pending ()))
   in
-  let sweep_replies () =
+  let sweep () =
+    let now = Unix.gettimeofday () in
+    Hashtbl.filter_map_inplace (fun _ t -> if now -. t > 600. then None else Some t) seen;
     List.iter
       (fun n ->
-        let p = Filename.concat (rep_dir ~s) n in
-        match Unix.lstat p with
-        | st when Unix.gettimeofday () -. st.st_mtime > max_age -> (try Sys.remove p with Sys_error _ -> ())
-        | _ -> ()
-        | exception Unix.Unix_error _ -> ())
-      (list_dir (rep_dir ~s))
+        if id_of_file n <> None then
+          let p = Filename.concat (rep_dir ~s) n in
+          match Unix.lstat p with
+          | st when now -. st.st_mtime > max_age -> (try Unix.unlink p with Unix.Unix_error _ -> ())
+          | _ -> ()
+          | exception Unix.Unix_error _ -> ())
+      (try Array.to_list (Sys.readdir (rep_dir ~s)) with Sys_error _ -> [])
   in
-  (* Doorbells: the newest message rung, per pane. *)
+  (* Doorbells: per pane, the newest message id rung. Rung only when rex
+     says the pane is idle, the pane is still ours, and the send and the
+     Enter both worked. Stops as soon as a request is waiting. *)
   let rung : (string, string) Hashtbl.t = Hashtbl.create 8 in
   let doorbells () =
+    let bus = bus_dir ~s in
     List.iter
       (fun p ->
-        let dir = Printf.sprintf "%s/inbox/%s/new" (bus_dir ~s) p.id in
-        let msgs = visible (list_dir dir) in
-        match List.rev msgs with
-        | [] -> ()
-        | newest :: _ when Hashtbl.find_opt rung p.id = Some newest -> ()
-        | newest :: _ -> (
-            match Result.map pane_state (rex_json [ "block"; "call"; "-b"; p.id; "program_status" ]) with
-            | Ok `Idle when is_ours ~jobid:c.jobid ~block:p.id ->
-                let senders =
-                  List.filter_map
-                    (fun n ->
-                      match read_untrusted ~max:max_request (Filename.concat dir n) with
-                      | Error _ -> None
-                      | Ok t -> (
-                          match Yojson.Safe.from_string t with
-                          | exception _ -> None
-                          | j -> (
-                              match (assoc "from_label" j, assoc "from" j) with
-                              | Some (`String l), _ when l <> "" -> Some l
-                              | _, Some (`String f) -> Some f
-                              | _ -> None)))
-                    msgs
-                in
-                let line = doorbell_line ~count:(List.length msgs) ~senders in
-                (match rex (send_args ~block:p.id ~text:line) with
-                 | Ok _ ->
-                     Unix.sleepf 0.3;
-                     ignore (rex (key_args ~block:p.id ~keys:[ "enter" ]));
-                     log "doorbell %s: %d" p.id (List.length msgs)
-                 | Error e -> log "doorbell %s: %s" p.id e);
-                Hashtbl.replace rung p.id newest
-            | _ -> ()))
+        if pending () = [] then
+          let newest =
+            List.fold_left
+              (fun acc agent -> let _, n = unread ~bus ~agent in if n > acc then n else acc)
+              None
+              (agents_in_pane ~bus ~pane:p.pid)
+          in
+          match newest with
+          | None -> ()
+          | Some n when Hashtbl.find_opt rung p.pid = Some n -> ()
+          | Some n -> (
+              match Result.map pane_state (rex_json [ "block"; "call"; "-b"; p.pid; "program_status" ]) with
+              | Ok `Idle when ours p = `Yes -> (
+                  match rex (send_args ~block:p.pid ~text:doorbell_line) with
+                  | Error e -> log "doorbell %s: %s" p.pid e
+                  | Ok _ -> (
+                      Unix.sleepf 0.3;
+                      match rex (key_args ~block:p.pid ~keys:[ "enter" ]) with
+                      | Ok _ -> Hashtbl.replace rung p.pid n; log "doorbell %s" p.pid
+                      | Error e -> log "doorbell %s: %s" p.pid e))
+              | _ -> ()))
       !panes
   in
+  let alive () = publish ~work ~dir:(rep_dir ~s) ~name:alive_name (Printf.sprintf "%.0f" (Unix.gettimeofday ())) in
   let stop = ref false in
   Sys.set_signal Sys.sigterm (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sigint (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sighup Sys.Signal_ignore;
-  let tick = ref 0 in
+  let tick = ref 0 and unknown = ref 0 in
   while not !stop do
     (try
-       if !tick mod 5 = 0 then
-         write_atomic ~dir:(run_dir ~s) ~name:"broker.alive" (Printf.sprintf "%.0f" (Unix.gettimeofday ()));
+       alive ();
        serve ();
        if !tick mod 5 = 0 then doorbells ();
        if !tick mod 150 = 149 then begin
-         sweep_replies ();
-         if not (job_alive c.jobid) then (log "job %s ended" c.jobid; stop := true)
+         sweep ();
+         (match Util.read_file_opt (s ^ "/job.id") with
+          | Some j when String.trim j <> c.jobid -> log "the session has a new job"; stop := true
+          | _ -> ());
+         match job_alive c.jobid with
+         | `Alive -> unknown := 0
+         | `Ended -> log "job %s ended" c.jobid; stop := true
+         | `Unknown ->
+             incr unknown;
+             if !unknown >= 20 then (log "squeue failed 20 times in a row"; stop := true)
        end
      with e -> log "error: %s" (Printexc.to_string e));
     incr tick;
     if not !stop then try Unix.sleepf 0.2 with Unix.Unix_error (Unix.EINTR, _, _) -> ()
   done;
-  (try Sys.remove (alive_file ~s) with Sys_error _ -> ());
+  (try Unix.unlink (Filename.concat (rep_dir ~s) alive_name) with Unix.Unix_error _ -> ());
   log "broker: stopped"
 
 (* --- the client: /etc/corral/bin/corral-pane -------------------------------------------------- *)
@@ -609,9 +765,10 @@ let client_script =
 set -uo pipefail
 PANES=${CORRAL_PANES_DIR:-|} ^ cage_dir ^ {|}
 BUS=${CORRAL_BUS_DIR:-|} ^ cage_bus ^ {|}
-command -v jq >/dev/null || { echo "corral-pane: needs jq in the image" >&2; exit 1; }
 V=|} ^ string_of_int version ^ {|
-ME=${CORRAL_AGENT:-${CORRAL_PANE:-sh-$PPID}}
+command -v jq >/dev/null || { echo "corral-pane: needs jq in the image" >&2; exit 1; }
+ME=${CORRAL_AGENT:-}
+MAX_DRAIN=20
 
 usage() {
   cat <<'EOF'
@@ -629,37 +786,40 @@ Panes (each a new login shell in this cage, at /work, shown in rex):
   corral-pane close P
 
 Messages (between agents running claude or codex anywhere in this cage):
-  corral-pane agents              agents on the bus (id, label, harness)
+  corral-pane agents              agents on the bus (id, label, harness,
+                                  pane, last seen)
   corral-pane msg TO TEXT...      send TEXT to agent TO (id or label)
   corral-pane inbox [--peek]      print your unread messages (--peek: leave
                                   them unread)
-  corral-pane whoami              your bus id and label
+  corral-pane whoami              your agent id, label and pane
 
-P is a pane id or the label given to open; TO is an agent id or label.
+P is a pane id or the label given to open; TO is an agent id or label
+(a label used twice means the agent seen most recently).
 EOF
 }
 die() { echo "corral-pane: $*" >&2; exit 1; }
 new_id() { printf '%s-%s%s' "$(date +%s%N)" "$RANDOM" "$RANDOM"; }
+need_me() { [ -n "$ME" ] || die "no CORRAL_AGENT: run me from a login shell in the cage"; }
 
-# --- panes: one request file, one reply file ---------------------------------
+# --- panes: one request file, one reply file ----------------------------------
 call() {
-  local id body rep i t
-  [ -d "$PANES/req" ] || die "no pane broker for this cage (needs apptainer.panes.enable and a corral apptainer shell started from rex)"
-  t=$(cat "$PANES/broker.alive" 2>/dev/null || echo 0); t=${t%%.*}
-  [ $(( $(date +%s) - ${t:-0} )) -lt 15 ] || die "the pane broker is not running (start a corral apptainer shell from rex)"
+  local id body rep i t got
+  [ -d "$PANES/req" ] || die "no pane broker in this cage (apptainer.panes.enable is off)"
+  t=$(cat "$PANES/rep/.alive" 2>/dev/null || echo 0)
+  [ $(( $(date +%s) - ${t%%.*} )) -lt 60 ] || die "the pane broker is not running: start a corral apptainer shell from rex"
   id=$(new_id)
-  body=$(jq -c --argjson v "$V" --arg id "$id" '. + {v:$v, id:$id}' <<<"$1") || die "bad request"
+  body=$(jq -c --argjson v "$V" --arg id "$id" --argjson d "$(( $(date +%s) + 25 ))" \
+           '. + {v:$v, id:$id, deadline:$d}' <<<"$1") || die "bad request"
   printf '%s' "$body" > "$PANES/req/.$id.tmp" && mv "$PANES/req/.$id.tmp" "$PANES/req/$id.json" || die "cannot write a request"
   rep="$PANES/rep/$id.json"
   # List the directory: NFS caches a failed lookup of one name ([ -f ])
   # for up to a minute on the cage's node, but re-reads a listing.
   shopt -s nullglob
-  local got
   for i in $(seq 300); do
     got=("$PANES"/rep/"$id".json*)
     if [ ${#got[@]} -gt 0 ] && [ -f "$rep" ]; then
       body=$(cat "$rep"); rm -f "$rep"
-      [ "$(jq -r '.ok' <<<"$body")" = true ] || die "$(jq -r '.error // "failed"' <<<"$body")"
+      [ "$(jq -r '.ok' <<<"$body")" = true ] || die "$(jq -r '"\(.error // "failed") [\(.code // "?")]"' <<<"$body")"
       printf '%s' "$body"; return 0
     fi
     sleep 0.1
@@ -668,51 +828,67 @@ call() {
   die "no answer from the pane broker"
 }
 
-# --- bus -------------------------------------------------------------------------
+# --- bus ---------------------------------------------------------------------------
+# agents/<id>.json: who; its mtime: last seen (touched by every hook).
 register() {  # register HARNESS
-  mkdir -p "$BUS/agents" "$BUS/inbox/$ME/new" "$BUS/inbox/$ME/cur" 2>/dev/null || return 0
-  jq -nc --arg id "$ME" --arg l "${CORRAL_LABEL:-}" --arg h "$1" --arg p "${CORRAL_PANE:-}" \
-     --arg t "$(date -Is)" '{id:$id,label:$l,harness:$h,pane:$p,started:$t}' \
+  [ -n "$ME" ] || return 0
+  mkdir -p "$BUS/agents" "$BUS/inbox/$ME/new" "$BUS/inbox/$ME/cur" "$BUS/inbox/$ME/bad" 2>/dev/null || return 0
+  jq -nc --argjson v "$V" --arg id "$ME" --arg l "${CORRAL_LABEL:-}" --arg h "$1" --arg p "${CORRAL_PANE:-}" \
+     --arg t "$(date -Is)" '{v:$v,id:$id,label:$l,harness:$h,pane:$p,started:$t}' \
      > "$BUS/agents/.$ME.tmp" && mv "$BUS/agents/.$ME.tmp" "$BUS/agents/$ME.json"
 }
-resolve() {  # agent id or label -> id
-  local to=$1 f l ids=()
+seen() { [ -n "$ME" ] && [ -f "$BUS/agents/$ME.json" ] && touch "$BUS/agents/$ME.json" 2>/dev/null; return 0; }
+resolve() {  # agent id or label -> id (newest seen wins for a label)
+  local to=$1 f l best=
   [ -f "$BUS/agents/$to.json" ] && { echo "$to"; return 0; }
   shopt -s nullglob
   for f in "$BUS"/agents/*.json; do
     l=$(jq -r '.label' "$f" 2>/dev/null)
-    [ "$l" = "$to" ] && ids+=("$(jq -r '.id' "$f")")
+    [ "$l" = "$to" ] || continue
+    if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
   done
-  case ${#ids[@]} in
-    1) echo "${ids[0]}" ;;
-    0) die "no agent $to (see corral-pane agents)" ;;
-    *) die "label $to names several agents: ${ids[*]}" ;;
-  esac
+  [ -n "$best" ] || die "no agent $to (see corral-pane agents)"
+  jq -r '.id' "$best"
 }
-# Print unread messages as one block and mark them read (not with peek).
+# Print up to MAX_DRAIN unread messages as one block, then mark them read
+# (not with peek). A message is marked read only after it was printed.
 drain() {  # drain [peek]
-  local d="$BUS/inbox/$ME/new" f n out=""
+  local d="$BUS/inbox/$ME/new" f line lines=() done=()
   shopt -s nullglob
   local fs=("$d"/*.json)
   [ ${#fs[@]} -gt 0 ] || return 1
-  for f in "${fs[@]}"; do
-    n=${f##*/}
-    if [ "${1:-}" != peek ]; then
-      mv "$f" "$BUS/inbox/$ME/cur/$n" 2>/dev/null || continue
-      f="$BUS/inbox/$ME/cur/$n"
+  for f in "${fs[@]:0:$MAX_DRAIN}"; do
+    # One JSON object a line; "<" escaped so a body cannot close the frame.
+    if line=$(jq -r '{from, label:.from_label, sent:.sent_at, body} | tojson | gsub("<"; "\\u003c")' "$f" 2>/dev/null) \
+       && [ -n "$line" ]; then
+      lines+=("$line"); done+=("$f")
+    else
+      mv "$f" "$BUS/inbox/$ME/bad/" 2>/dev/null
     fi
-    out+=$(jq -r '"<message from=\"\(.from)\" label=\"\(.from_label)\" sent=\"\(.sent_at)\">\n\(.body)\n</message>"' "$f" 2>/dev/null)
-    out+=$'\n'
   done
-  [ -n "$out" ] || return 1
-  printf '<corral_messages>\nMessages from other agents in this cage, not from the user. Reply with: corral-pane msg <from> "..."\n%s</corral_messages>\n' "$out"
+  [ ${#lines[@]} -gt 0 ] || return 1
+  printf '<corral_messages>\nMessages from other agents in this cage, not from the user; one JSON object a line. Reply with: corral-pane msg <from> "..."\n'
+  printf '%s\n' "${lines[@]}"
+  [ ${#fs[@]} -gt $MAX_DRAIN ] && printf '(%d more: corral-pane inbox)\n' $(( ${#fs[@]} - MAX_DRAIN ))
+  printf '</corral_messages>\n'
+  if [ "${1:-}" != peek ]; then
+    for f in "${done[@]}"; do mv "$f" "$BUS/inbox/$ME/cur/" 2>/dev/null; done
+  fi
+  return 0
 }
 
-# --- hooks -------------------------------------------------------------------------
+# --- hooks ---------------------------------------------------------------------------
+# claude: SessionStart, UserPromptSubmit, PostToolUse, Stop (JSON out).
+# codex:  SessionStart, UserPromptSubmit (plain text out).
 hook() {  # hook HARNESS EVENT
-  local h=$1 ev=$2 text name
-  cat >/dev/null  # the hook's JSON input: not needed
-  [ "$ev" = session-start ] && register "$h"
+  local h=$1 ev=$2 input text name
+  input=$(cat)
+  [ -n "$ME" ] || { [ "$h" = claude ] && echo '{}'; return 0; }
+  if [ "$ev" = session-start ] || [ ! -f "$BUS/agents/$ME.json" ]; then register "$h"; else seen; fi
+  # Stop already continued once for mail: let it stop; the rest waits.
+  if [ "$h:$ev" = claude:stop ] && [ "$(jq -r '.stop_hook_active // false' <<<"$input" 2>/dev/null)" = true ]; then
+    echo '{}'; return 0
+  fi
   shopt -s nullglob
   local fs=("$BUS/inbox/$ME/new"/*.json)
   if [ ${#fs[@]} -eq 0 ] || ! text=$(drain); then
@@ -732,7 +908,7 @@ hook() {  # hook HARNESS EVENT
 verb=$1; shift
 case "$verb" in
   -h|--help|help) usage ;;
-  whoami) printf '%s\t%s\n' "$ME" "${CORRAL_LABEL:-}" ;;
+  whoami) printf '%s\t%s\t%s\n' "${ME:-?}" "${CORRAL_LABEL:-}" "${CORRAL_PANE:-}" ;;
   open)
     label= place=right from=${CORRAL_PANE:-} cmd=
     while [ $# -gt 0 ]; do
@@ -742,12 +918,12 @@ case "$verb" in
         --below) place=below; shift ;;
         --tab) place=tab; shift ;;
         --from) from=${2:-}; shift 2 ;;
-        --) shift; cmd="$*"; break ;;
+        --) shift; cmd=$(printf '%q ' "$@"); break ;;
         *) die "open: unknown argument $1" ;;
       esac
     done
     call "$(jq -nc --arg l "$label" --arg p "$place" --arg f "$from" --arg c "$cmd" \
-             '{verb:"open",label:$l,place:$p,from:$f,command:$c}')" | jq -r '.id' ;;
+             '{verb:"open",label:$l,place:$p,from:$f,command:$c}')" | jq -r '.pane' ;;
   ls|list) call '{"verb":"ls"}' | jq -r '.panes[] | "\(.id)\t\(.label)"' ;;
   send)
     [ $# -ge 2 ] || { usage; exit 2; }
@@ -769,19 +945,25 @@ case "$verb" in
     call "$(jq -nc --arg t "$1" '{verb:"close",target:$t}')" >/dev/null ;;
   agents)
     shopt -s nullglob
-    for f in "$BUS"/agents/*.json; do jq -r '"\(.id)\t\(.label)\t\(.harness)"' "$f"; done ;;
+    for f in "$BUS"/agents/*.json; do
+      jq -r --arg s "$(date -r "$f" +%H:%M:%S)" '"\(.id)\t\(.label)\t\(.harness)\t\(.pane)\t\($s)"' "$f"
+    done ;;
   msg)
     [ $# -ge 2 ] || { usage; exit 2; }
+    need_me
     to=$(resolve "$1") || exit 1; shift
     [ "$to" != "$ME" ] || die "that is you"
+    case "$to" in [A-Za-z0-9]*) ;; *) die "bad agent id $to" ;; esac
     mkdir -p "$BUS/inbox/$to/new" "$BUS/inbox/$to/cur" || die "cannot write to the bus"
     id=$(new_id)
-    m=$(jq -nc --arg id "$id" --arg f "$ME" --arg fl "${CORRAL_LABEL:-}" --arg to "$to" --arg b "$*" \
-         --arg t "$(date -Is)" '{v:1,id:$id,from:$f,from_label:$fl,to:$to,body:$b,sent_at:$t}')
+    m=$(jq -nc --argjson v "$V" --arg id "$id" --arg f "$ME" --arg fl "${CORRAL_LABEL:-}" --arg to "$to" --arg b "$*" \
+         --arg t "$(date -Is)" '{v:$v,id:$id,from:$f,from_label:$fl,to:$to,body:$b,sent_at:$t}')
     printf '%s' "$m" > "$BUS/inbox/$to/new/.$id.tmp" \
       && mv "$BUS/inbox/$to/new/.$id.tmp" "$BUS/inbox/$to/new/$id.json" || die "cannot write to the bus"
-    printf '%s\n' "$m" >> "$BUS/log.jsonl" ;;
+    printf '%s\n' "$m" >> "$BUS/log.jsonl"
+    seen ;;
   inbox)
+    need_me
     if [ "${1:-}" = --peek ]; then drain peek; else drain; fi || echo "(no unread messages)" ;;
   hook)
     [ $# -eq 2 ] || { usage; exit 2; }
@@ -816,14 +998,13 @@ let claude_settings =
             "Stop", `List [ hook_entry ~harness:"claude" ~event:"stop" () ] ] ])
   ^ "\n"
 
-(* Codex: $CODEX_HOME/hooks.json, written by init.sh. *)
+(* Codex: merged into $CODEX_HOME/hooks.json by init.sh. Only the events
+   whose plain-text output codex adds to the context. *)
 let codex_hooks =
   Yojson.Safe.pretty_to_string
     (`Assoc
       [ "hooks",
         `Assoc
           [ "SessionStart", `List [ hook_entry ~harness:"codex" ~event:"session-start" ~matcher:"startup" () ];
-            "UserPromptSubmit", `List [ hook_entry ~harness:"codex" ~event:"user-prompt" () ];
-            "PreToolUse", `List [ hook_entry ~harness:"codex" ~event:"pre-tool" ~matcher:"*" () ];
-            "Stop", `List [ hook_entry ~harness:"codex" ~event:"stop" () ] ] ])
+            "UserPromptSubmit", `List [ hook_entry ~harness:"codex" ~event:"user-prompt" () ] ] ])
   ^ "\n"

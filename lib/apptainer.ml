@@ -151,7 +151,17 @@ let binds ?(is_file = fun _ -> false) ?session (p : Policy.t) o =
   (* Always bound: the ready marker lives here, and when fenced the
      egress socket too. *)
   let run = [ { src = s ^ "/run"; dst = run_dir; ro = false } ] in
-  (work :: carve) @ hidden @ inputs @ shares @ configs @ etc_binds @ run
+  (* The agent bus and the pane mailbox (docs/dev/panes.md): mounts of
+     their own, after /run/corral, so the cage cannot swap them for links.
+     Same paths as Panes.mounts. *)
+  let panes =
+    if not p.apptainer.panes.enable then []
+    else
+      [ { src = s ^ "/mbox/req"; dst = run_dir ^ "/panes/req"; ro = false };
+        { src = s ^ "/mbox/rep"; dst = run_dir ^ "/panes/rep"; ro = false };
+        { src = s ^ "/bus"; dst = run_dir ^ "/bus"; ro = false } ]
+  in
+  (work :: carve) @ hidden @ inputs @ shares @ configs @ etc_binds @ run @ panes
   @ o.extra_binds
 
 let bind_flag b =
@@ -168,7 +178,7 @@ let profile ?(extra_env = []) (p : Policy.t) =
   add (Printf.sprintf "export PATH=%s:/bin:/usr/bin\n" bin_dir);
   (* The agent bus address: the rex pane, else this shell. *)
   if p.apptainer.panes.enable then
-    add "export CORRAL_AGENT=\"${CORRAL_AGENT:-${CORRAL_PANE:-sh-$$}}\"\n";
+    add "export CORRAL_AGENT=\"${CORRAL_AGENT:-a$RANDOM$RANDOM$RANDOM}\"\n";
   add (Printf.sprintf "export GIT_CONFIG_SYSTEM=%s/gitconfig\n" etc);
   if fenced p then begin
     let url = Printf.sprintf "http://127.0.0.1:%d" proxy_port in
@@ -227,6 +237,14 @@ let exec_real command args =
    in-process sandbox off and keep the approval prompts; the cage is the
    boundary. *)
 let claude_settings_path = etc ^ "/claude-settings.json"
+
+(* jq -s over [user's hooks.json; corral's]: drop the user's entries that
+   run corral-pane hook (an older corral's), then add corral's. *)
+let codex_hooks_merge =
+  {|.[0] as $u | .[1] as $c
+| ($u.hooks // {} | with_entries(.value |= map(select(tostring | contains("corral-pane hook") | not)))
+   | with_entries(select(.value | length > 0))) as $kept
+| $u + {hooks: (reduce ($c.hooks | to_entries[]) as $e ($kept; .[$e.key] = ((.[$e.key] // []) + $e.value)))}|}
 let codex_hooks_path = etc ^ "/codex-hooks.json"
 
 (* With the agent bus (apptainer.panes), claude also loads the bus hooks
@@ -293,19 +311,22 @@ let agent_init (p : Policy.t) (a : Policy.agent) =
     (Printf.sprintf "staged=%s\n"
        (q (Printf.sprintf "%s/instructions/%s/%s" etc a.name a.instructions_file)));
   add "mkdir -p \"$config_dir\"\n";
-  (* The agent bus's codex hooks, in the cage-owned CODEX_HOME. A
-     hooks.json that is not corral's is left alone. *)
+  (* The agent bus's codex hooks, merged into the cage-owned CODEX_HOME's
+     hooks.json: the user's own entries are kept, corral's replaced. *)
   if p.apptainer.panes.enable && a.preset = "codex" then
     add
       (Printf.sprintf
          {|f="$config_dir/hooks.json"
-if [ ! -e "$f" ] || [[ "$(cat "$f")" == *"corral-pane hook"* ]]; then
-  install -m 600 %s "$f"
+if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+  echo "== $f is not a regular file: codex gets no agent-bus hooks" >> "$log"
+elif [ -f "$f" ]; then
+  if jq -s %s "$f" %s > "$f.corral" 2>>"$log"; then mv "$f.corral" "$f"; else
+    rm -f "$f.corral"; echo "== $f: could not merge the agent-bus hooks" >> "$log"; fi
 else
-  echo "== $f is not corral's: codex gets no agent-bus hooks" >> "$log"
+  install -m 600 %s "$f"
 fi
 |}
-         codex_hooks_path);
+         (q codex_hooks_merge) codex_hooks_path codex_hooks_path);
   let bind = p.auth = Policy.Bind in
   (match a.config_mode with
    | Policy.Writable ->

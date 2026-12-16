@@ -95,6 +95,11 @@ val claude_settings_path : string
 (** [/etc/corral/claude-settings.json]: the agent bus's hooks, which the
     [claude] shim loads with [--settings] when [apptainer.panes.enable]. *)
 
+val codex_hooks_merge : string
+(** The jq program ([jq -s] over the user's hooks.json and corral's) that
+    [init.sh] uses to add the bus hooks to codex's: corral's old entries
+    out, the user's kept. *)
+
 val codex_hooks_path : string
 (** [/etc/corral/codex-hooks.json]: copied by [init.sh] into codex's
     [CODEX_HOME/hooks.json], unless a hooks.json not of corral's is there. *)

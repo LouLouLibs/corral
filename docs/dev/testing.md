@@ -56,6 +56,6 @@ whose policy has `apptainer.panes.enable = true`, with
    must be refused.
 3. `corral-pane open --label rev -- claude`; `corral-pane agents` lists it.
    `corral-pane msg rev "reply with: corral-pane msg <you> PONG"`. The pane
-   gets one `[corral] 1 new message` line, and `corral-pane inbox` shows PONG.
+   gets one `: corral - you have new messages …` line, and `corral-pane inbox` shows PONG.
 4. Kill the broker (`kill` the pid in `panes/broker.lock`) and start a shell
    again: `corral-pane ls` still lists `rev`.

@@ -2,7 +2,9 @@
 
 Status: v2, implemented for the Apptainer backend (`lib/panes.ml`). The v1 prototype (an srun
 stdio relay, plus typing into the user's own shell panes) was dropped after
-review. See [What v1 taught us](#what-v1-taught-us).
+review. v2 was then reviewed by codex and by Claude, separately; their
+findings shaped the [trust boundary](#trust-boundary) and are listed in
+[What the reviews taught us](#what-the-reviews-taught-us).
 
 ## Goal
 
@@ -28,8 +30,8 @@ the same way.
 ```
  rex host (acn01)                          cage node (any)
  ┌──────────────────────────┐              ┌───────────────────────────────┐
- │ corral panes-broker       │  $S/run/     │ cage (apptainer instance)      │
- │  · polls panes/req/       │◄────NFS─────►│  /run/corral/panes/{req,rep}/  │
+ │ corral panes-broker       │  $S/mbox/    │ cage (apptainer instance)      │
+ │  · polls mbox/req/        │◄────NFS─────►│  /run/corral/panes/{req,rep}/  │
  │  · runs rex (timeouts)    │              │  /run/corral/bus/              │
  │  · rings doorbells        │              │  corral-pane (bash+curl+jq)    │
  │  · state in $S/panes/     │              │  hooks: claude / codex         │
@@ -53,12 +55,15 @@ that have unread mail. It never relays message bodies.
 | name | what | set by |
 |---|---|---|
 | `CORRAL_PANE` | the rex block id of the pane this shell runs in | broker (opened panes), `corral apptainer shell` (the user's pane) |
-| `CORRAL_AGENT` | the bus address: `$CORRAL_PANE`, or `sh-<pid>` when a shell has no pane | `profile.sh` |
+| `CORRAL_AGENT` | the bus address: an opaque id (`a<random>`), made by the first login shell and inherited below it | `profile.sh` |
 | `CORRAL_LABEL` | a short name (`reviewer`, `tests`) | `--label` on open; else unset |
 
 An agent registers at SessionStart as `bus/agents/<agent>.json`, with
-`{id, label, harness, pane, started}`. A recipient is addressed by id or by
-a unique label.
+`{v, id, label, harness, pane, started}`; every hook touches the file, so
+its mtime is "last seen". A recipient is addressed by id or by label (a
+label used twice means the agent seen most recently). The bus address is
+not the pane: the registry's `pane` field is what ties an agent to a rex
+pane, so the bus works the same with no rex, and in another backend.
 
 ## Bus layout (in the cage, `/run/corral/bus/`)
 
@@ -66,6 +71,7 @@ a unique label.
 agents/<agent>.json          registry (hook SessionStart; refreshed on use)
 inbox/<agent>/new/<msg>.json unread; written with mktemp + rename
 inbox/<agent>/cur/<msg>.json delivered (kept: history)
+inbox/<agent>/bad/<msg>.json unreadable, set aside
 log.jsonl                    append-only: every message sent
 ```
 
@@ -79,36 +85,55 @@ not isolate agents from each other: they already share a filesystem.
 ## Delivery (hooks)
 
 `corral-pane hook <harness> <event>` is the only hook command. It exits fast
-when the inbox is empty: one `ls`, no jq.
+when the inbox is empty: one glob, no jq. It prints at most 20 messages a
+time, and moves a message to `cur/` only after it was printed; one that
+does not parse goes to `bad/`.
 
 | harness | installed by | events | injection |
 |---|---|---|---|
 | claude | `claude` shim: `--settings /etc/corral/claude-settings.json` | SessionStart, UserPromptSubmit, PostToolUse, Stop | JSON `hookSpecificOutput.additionalContext`; Stop with mail → `{"decision":"block","reason":…}` so the agent reads it before stopping |
-| codex | `init.sh` writes `$CODEX_HOME/hooks.json` (cage-owned) | SessionStart, UserPromptSubmit, PreToolUse, Stop | plain text on stdout |
+| codex | `init.sh` merges into `$CODEX_HOME/hooks.json` (cage-owned; the user's entries kept) | SessionStart (startup), UserPromptSubmit | plain text on stdout |
 
-Messages are wrapped as `<corral_messages>…</corral_messages>`, one block
-per message with sender id and label. The text tells the agent the messages
-come from other agents, not from the user.
+Codex adds plain stdout to the context only for SessionStart and
+UserPromptSubmit; it ignores it for PreToolUse and treats it as an error for
+Stop. So codex gets mail when a turn starts, not mid-turn. (JSON
+`additionalContext` for PreToolUse and a blocking Stop are the next step,
+once checked against the codex in the image.)
+
+Claude's Stop blocks once for mail: when `stop_hook_active` is set (it
+already continued because of a Stop hook) the hook lets it stop, and the
+mail waits for the next turn. Two agents that keep answering each other
+cannot loop forever inside one turn.
+
+Messages are framed as `<corral_messages>…</corral_messages>`: a line that
+says they come from other agents, not from the user, then one JSON object a
+line (`from`, `label`, `sent`, `body`) with every `<` escaped as `\u003c`, so
+a body cannot close the frame.
 
 Codex asks once to trust new hooks. corral does not pass
 `--dangerously-bypass-hook-trust`.
 
 ## Doorbell (the only thing typed into a terminal unasked)
 
-An agent that is idle runs no hooks, so it needs a wake-up. Each second the
-broker checks every pane it opened:
+An agent that is idle runs no hooks, so it needs a wake-up. Each second,
+while no request is waiting, the broker checks every pane it opened:
 
-1. Is there anything in `bus/inbox/<pane>/new/` that has not been rung yet?
-2. Does rex report the pane's `program_status` as `idle` or `done`? Never
-   `working` or `blocked`: a blocked agent is waiting on a permission
-   prompt, and typed text would answer it. Claude Code reports this state
-   natively over OSC 7501.
-3. Is the pane's foreground process still our `srun --jobid J`?
+1. Which agents does the registry place in this pane, and has one of them
+   a message newer than the last one rung here?
+2. Does rex report the pane's `program_status` as `idle`? Not `done` (the
+   harness may have exited, leaving bash), never `working` or `blocked`: a
+   blocked agent is waiting on a permission prompt, and typed text would
+   answer it. Claude Code reports this state natively over OSC 7501; codex
+   does not, so a codex pane is never rung.
+3. Is the pane's foreground still the broker's srun, with this pane's
+   nonce?
 
-If all three hold, it types one fixed ASCII line plus Enter, for example:
-`[corral] 2 new messages from reviewer. They are in your context; if not, run corral-pane inbox.`
-Senders' labels are sanitized: printable ASCII only, at most 40 characters.
-That prompt fires UserPromptSubmit, which drains the inbox into context.
+If all three hold, it types one fixed line, then Enter:
+`: corral - you have new messages from other agents - they are in your context, or run corral-pane inbox`.
+It names no sender, so nothing the cage writes is typed. Should it land in
+bash after all, `:` makes it a no-op. The pane counts as rung only when
+both the text and the Enter went through. That prompt fires
+UserPromptSubmit, which drains the inbox into context.
 
 The user's own `corral apptainer shell` pane never gets a doorbell: it can
 fall back to a host shell. An agent there still gets its mail through hooks,
@@ -116,13 +141,26 @@ on its next prompt or tool call.
 
 ## Pane verbs (the broker)
 
-Transport: a file mailbox in `$S/run/panes/` (`/run/corral/panes/` in the
-cage). The client writes `req/<id>.json` with mktemp + rename, then polls
-for `rep/<id>.json`. The broker polls `req/` every 200 ms; NFS between
-nodes shows a rename in about 0.1–0.2 s, measured on MSI. This works
-whatever node the cage is on, with no relay and no socket.
+Transport: a file mailbox, `$S/mbox/{req,rep}` on the host,
+`/run/corral/panes/{req,rep}` in the cage. The client writes
+`req/<id>.json` by rename, then polls for `rep/<id>.json`. The broker polls
+`req/` every 200 ms; NFS between nodes shows a rename in about 0.1–0.2 s,
+measured on MSI. This works whatever node the cage is on, with no relay
+and no socket. The broker's heartbeat is `rep/.alive`.
 
-Requests: `{"v":1, "id", "verb", ...}`. Version 1 verbs:
+Requests: `{"v":1, "id", "deadline"?, "verb", ...}`, `id` = `<digits>-<digits>`.
+Replies: `{"v":1, "id", "ok":true, ...}` or
+`{"v":1, "id", "ok":false, "code", "error"}`, with `code` one of
+`bad_request`, `not_found`, `ambiguous`, `limit`, `not_ours`, `rex`,
+`expired`, `duplicate` (for scripts, and later MCP tools).
+
+Each request is handled at most once: the broker claims it by renaming it
+into its own `work/` dir, refuses an id it has answered in the last ten
+minutes, and drops a request past its `deadline` (the client sets 25 s, a
+little under how long it waits). `open` is never retried, so one request is
+at most one pane.
+
+Version 1 verbs:
 
 | verb | args | does |
 |---|---|---|
@@ -139,20 +177,50 @@ Rules:
   `$S/panes/state.json`. `$S/panes` is never mounted in the cage. The
   user's panes are never targets; the broker's home pane is only a place to
   put new panes next to.
-- **Every keystroke is guarded:** before `send`/`key`, the pane's
-  foreground process (rex `process`) must be `srun` with our job id. A
-  pane whose cage shell ended has already closed (`--shell=none`). The
-  check covers what is left.
+- **Every verb on a pane is guarded** (`send`, `key`, `read`, `close`,
+  and Enter after `send --enter` again): the pane's foreground process
+  (rex `process`, then `/proc/<pid>/cmdline`, since the broker runs where
+  rex does) must be `srun --jobid J … instance://I` carrying the pane's
+  own `CORRAL_PANE_NONCE`, a random value made at `open` and kept in
+  `state.json`. The user's own `corral apptainer shell` pane is the same
+  srun without a nonce, so a stale or reused block id cannot point the
+  broker at it. A pane whose cage shell ended has already closed
+  (`--shell=none`); the check covers what is left.
 - **Arguments:** ids and labels match `[A-Za-z0-9][A-Za-z0-9._:-]{0,79}`;
   text and keys go after `--`; commands come from fixed templates; the only
   cage-supplied string that runs is the pane's `command`, and it runs in
   the cage.
 - **Bounds:** a request is at most 80 KiB, a `command` at most 4 KiB, text
-  at most 64 KiB, at most `panes.maxPanes` open panes; requests older than
-  60 s are dropped; files that are symlinks, not regular, or not owned by
-  the user are dropped. Every rex call runs under a 10 s timeout. Requests
-  are served one at a time, so a slow rex call delays the next request by
-  at most that much.
+  at most 64 KiB, no NUL, at most `panes.maxPanes` open panes; requests
+  older than 60 s are dropped; files that are symlinks, not regular, or not
+  owned by the user are dropped. Every rex call runs under a 10 s timeout.
+  Requests are served one at a time, and doorbells wait while any request
+  is queued.
+
+## Trust boundary
+
+The cage runs as the user, so it can rewrite anything it can see, and the
+broker runs as the user on the host. What the broker must never do is let
+the cage steer a host file operation. Rules:
+
+- **The mailbox and the bus are mounts of their own.** `$S/mbox/req`,
+  `$S/mbox/rep` and `$S/bus` are bound at `/run/corral/panes/{req,rep}` and
+  `/run/corral/bus`, after `/run/corral` (`$S/run`). Their host parents are
+  not visible in the cage, and a mount point cannot be swapped for a link.
+  (v2 first put them under `$S/run`: the cage could replace `req/` with a
+  link to any host dir, and the broker would list and delete there.)
+  Staging recreates the mount points in `$S/run` as real dirs.
+- **Inside them the broker only touches leaf names it checked:**
+  `<digits>-<digits>.json` in `req/` and `rep/`; it claims a request with a
+  rename (which moves a link as a link), reads it with `read_untrusted`
+  (lstat, open, same inode, ours, size, age), and writes replies by
+  creating an `O_EXCL` file in its host-only `work/` and renaming it over
+  the target, so it never writes through a name the cage made.
+- **In the bus it reads, never writes,** and checks every directory on
+  the way (`inbox`, `inbox/<agent>`, `new`) with `lstat`. What it reads
+  only decides whether to ring; nothing read is typed.
+- **Host-only state** (`$S/panes`: `state.json`, the lock, the log; and
+  `$S/mbox/work`) is never mounted in the cage.
 
 ## Broker lifetime
 
@@ -161,10 +229,16 @@ Rules:
   detached on that host. That pane becomes its home pane.
 - **One per session:** a `lockf` on `$S/panes/broker.lock`. A second start
   sees the lock and does nothing.
-- **Ends** when the Slurm job ends (checked every 30 s with `squeue`), or on
-  SIGTERM. Opened panes die with the job.
-- **After a crash**, a new broker reloads `state.json` and keeps only panes
-  rex still lists whose foreground is still our srun.
+- **Ends** when the Slurm job ends (checked every 30 s with `squeue`: a
+  state outside RUNNING, PENDING, CONFIGURING, COMPLETING, SUSPENDED and
+  RESIZING, or "Invalid job id", means ended), when `$S/job.id` names
+  another job, after 20 squeue failures in a row, or on SIGTERM. Opened
+  panes die with the job.
+- **The lock is on NFS** with server-side locking (`local_lock=none` on
+  MSI's `/users`), so it holds across hosts.
+- **After a crash**, a new broker reloads `state.json` and drops only the
+  panes rex says are no longer ours; a pane rex could not answer for is
+  kept, and checked again on use.
 - **Log:** `$S/panes/broker.log`.
 
 ## Policy
@@ -184,9 +258,11 @@ apptainer.panes = {
 - **Native delivery:** `codex queue --thread` and Claude Code's own
   cross-session messages could deliver without hooks. Add them as an
   adapter behind the same `msg` verb.
-- **Another backend:** the bus is backend-neutral (any cage with a shared
-  `/run/corral`). Docker only needs a broker variant whose pane command is
-  `docker exec -it`. The microVM would need a mailbox share.
+- **Another backend:** the bus is backend-neutral (agent ids are not pane
+  ids). Docker shares `Apptainer.binds`, so it gets the same mounts, and
+  only needs a broker variant whose pane command is `docker exec -it`. The
+  microVM would need a mailbox share. Keep the trust boundary above: the
+  mailbox as its own mount, leaf names only.
 - **A faster transport:** when the cage is on the rex host, the mailbox
   could become a unix socket. The verb set and the client stay as they are.
 - **More verbs:** add a parser case, a handler, a client case and a test;
@@ -214,13 +290,32 @@ apptainer.panes = {
 - **`/proc` files report size 0.** Read them with `Util.read_proc_opt`,
   not `read_file_opt`.
 
+## What the reviews taught us
+
+- **A per-file check is not a trust boundary.** `read_untrusted` guarded
+  the last path component; the cage owned every directory above it.
+- **"srun into this job" is not "a pane I opened".** The user's own shell
+  is one too. Hence the nonce.
+- **`done` is not idle.** It may be a harness that has exited, with bash
+  behind it. Ring only on `idle`, and type nothing the cage wrote.
+- **Check the hook contract of each harness.** Codex drops plain stdout on
+  PreToolUse and fails on it at Stop; mail drained there was lost.
+- **Mark read after delivery, not before.** A hook killed by its timeout
+  had already moved the mail.
+- **`squeue -j` prints ended jobs.** A non-empty answer is not "alive".
+
 ## Tests
 
-Unit (`test/test_apptainer.ml`, `panes`): request parsing and bounds;
-leading-dash ids, labels and text; argv shape (`--` before text); the pane
-script with `bash -n`; mailbox reads that reject symlinks, oversize files,
-stale and foreign files; doorbell sanitizing; hook output per harness for
-an empty inbox, one message and Stop.
+Unit (`test/test_apptainer.ml`, `panes`): request parsing and bounds
+(ids, NUL, deadline); leading-dash ids, labels and text; reply fields; argv
+shape (`--` before text); the pane script with `bash -n` and its nonce;
+`is_pane_argv` against the user's own shell, another nonce and another
+job; job states from squeue; mailbox reads that reject symlinks, oversize
+files, stale and foreign files; `publish` over a planted link; the bus as
+the broker reads it, with a linked inbox; the doorbell through `bash -n`
+and bash itself; hook output per harness for an empty inbox, one message,
+Stop and `stop_hook_active`; a body that tries to close the frame; a
+malformed message; the 20-message cap; the codex hooks merge; the mounts.
 
 Live (by hand, documented in `docs/dev/testing.md`): open a pane in a
 running session; `msg` from Claude to Codex and back; doorbell only when
