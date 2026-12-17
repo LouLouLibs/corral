@@ -168,9 +168,14 @@ job is never one of them.
 
 - GPUs (`--gres`), and memory caps (`--mem` is free).
 - `srun` and `salloc` from the cage.
-- Snakemake's Slurm executor: its jobs run their steps with `srun`
-  (slurm-jobstep), which the job's image does not have. Its status
-  queries (`sacct --clusters all`) work.
+- Snakemake's `slurm` executor (v2.8): its jobs run each step with `srun
+  -n1 --cpu-bind=q --cpus-per-task=N` (slurm-jobstep, no switch to turn it
+  off), which the job's image does not have; it also calls `sinfo` without
+  `slurm_partition` and `sacctmgr` with `slurm_account`. Its sbatch, sacct
+  (`--clusters all`, dropped) and scancel calls pass. The
+  `cluster-generic` executor works today (profile in
+  docs/container/running.md). A later option: an `srun` shim inside jobs
+  that runs one task on one node in place and refuses anything else.
 - `sacctmgr`, `sinfo`.
 - Two sessions of one project each have their own budget.
 
