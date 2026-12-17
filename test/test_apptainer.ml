@@ -368,7 +368,9 @@ let test_panes () =
     run_capture ?stdin
       ~env:[| "CORRAL_BUS_DIR=" ^ bus; "CORRAL_PANES_DIR=" ^ Filename.concat dir "panes";
               "CORRAL_AGENT=" ^ who; "CORRAL_LABEL=" ^ label; "CORRAL_PANE=" ^ pane |]
-      (client :: args)
+      (* Through bash from PATH: the Nix build sandbox has no /bin/bash
+         for the script's #! line. *)
+      ("bash" :: client :: args)
   in
   ignore (as_ "a1" ~label:"main" ~pane:"block:1" ~stdin:"{}" [ "hook"; "claude"; "session-start" ]);
   ignore (as_ "a2" ~label:"rev" ~pane:"block:2" ~stdin:"{}" [ "hook"; "codex"; "session-start" ]);
@@ -474,6 +476,191 @@ let test_panes () =
     (match Policy.of_json (Policy.to_json on) with
      | Ok p' -> p'.apptainer.panes = { Policy.enable = true; max_panes = 3 }
      | Error _ -> false)
+
+(* Slurm from the cage (docs/dev/slurm.md). *)
+let test_slurm () =
+  let module B = Slurm_broker in
+  (* times *)
+  check "time M" (B.parse_time "90" = Some 5400);
+  check "time M:S" (B.parse_time "1:30" = Some 90);
+  check "time H:M:S" (B.parse_time "24:00:00" = Some 86400);
+  check "time D-H" (B.parse_time "1-2" = Some (86400 + 7200));
+  check "time D-H:M:S" (B.parse_time "1-00:00:01" = Some 86401);
+  check "time junk" (B.parse_time "UNLIMITED" = None && B.parse_time "" = None && B.parse_time "1:2:3:4" = None);
+  check "show time" (B.show_time 86401 = "1-00:00:01" && B.show_time 5400 = "01:30:00");
+  (* arrays *)
+  check "array range" (B.parse_array "0-99" = Some ("0-99", 100, None));
+  check "array list step" (B.parse_array "1,3,5-9:2" = Some ("1,3,5-9:2", 5, None));
+  check "array throttle" (B.parse_array "0-9%5" = Some ("0-9", 10, Some 5));
+  check "array junk" (B.parse_array "a-b" = None && B.parse_array "5-1" = None && B.parse_array "0-9%0" = None
+                      && B.parse_array "" = None && B.parse_array "1-9:0" = None);
+  (* job ids *)
+  check "job base" (B.job_base "123" = Some "123" && B.job_base "123_4" = Some "123"
+                    && B.job_base "123_[1-3]" = Some "123" && B.job_base "123.batch" = Some "123");
+  check "job base junk" (B.job_base "abc" = None && B.job_base "123;rm" = None && B.job_base "" = None
+                         && B.job_base "12 3" = None);
+  check "job base: top-level comma" (B.job_base "123_4,999" = None && B.job_base "123,999" = None
+                                     && B.job_base "123_[1-3],999" = None && B.job_base "123_[1-3]x" = None);
+  check "job base: lists and steps" (B.job_base "123_[1,3-5%2]" = Some "123" && B.job_base "123_4.batch" = Some "123"
+                                     && B.job_base "123.0" = Some "123" && B.job_base "123_" = None
+                                     && B.job_base "123_[]" = None && B.job_base "123." = None);
+  (* option parsing *)
+  (match B.parse_args ~cmd:"sbatch" [ "-c4"; "--mem=8G"; "-t"; "1:00:00"; "--parsable"; "run.sh"; "-x"; "y" ] with
+   | Ok (o, [ "run.sh" ], [ "-x"; "y" ]) ->
+       check "sbatch opts" (o = [ ("cpus-per-task", Some "4"); ("mem", Some "8G"); ("time", Some "1:00:00"); ("parsable", None) ])
+   | _ -> check "sbatch parse" false);
+  check "unknown option" (Result.is_error (B.parse_args ~cmd:"sbatch" [ "--uid-ish=0"; "x" ]));
+  check "abbreviation refused" (Result.is_error (B.parse_args ~cmd:"sbatch" [ "--cpus=4"; "x" ]));
+  (match B.parse_args ~cmd:"sacct" [ "-XPn"; "--format=JobIdRaw,State"; "--name"; "u1" ] with
+   | Ok (o, [], _) -> check "sacct bundle" (List.mem ("allocations", None) o && List.mem ("noheader", None) o && List.mem ("name", Some "u1") o)
+   | _ -> check "sacct parse" false);
+  check "squeue no iterate" (Result.is_error (B.parse_args ~cmd:"squeue" [ "-i"; "5" ]));
+  check "sacct no file" (Result.is_error (B.parse_args ~cmd:"sacct" [ "-f"; "/etc/passwd" ]));
+  (* #SBATCH lines *)
+  let script = "#!/bin/bash\n#SBATCH --job-name=\"my job\" -c 2\n# a comment\n\n#SBATCH --mem=1G # trailing\necho hi\n#SBATCH --time=99:00:00\n" in
+  check "directives" (B.directives script = [ "--job-name=my job"; "-c"; "2"; "--mem=1G" ]);
+  (* plans *)
+  let c =
+    { B.max_cpus = 10; array_throttle = 2; account = Some "acct"; partitions = [ "msismall"; "msilarge" ];
+      max_time = 86400; runner = "/state/s/slurm/run-job.sh" }
+  in
+  let plan ?(script = Some "#!/bin/bash\necho hi\n") args = B.plan c ~known:[ "100" ] ~cwd:"/work/sub" ~args ~script in
+  (match plan [ "job.sh" ] with
+   | Ok p ->
+       check "defaults" (p.cpus = 1 && p.cost = 1 && p.job_name = "job.sh" && p.cage_cwd = "/work/sub");
+       check "forced account" (List.mem "--account=acct" p.sbatch_args);
+       check "default partition" (List.mem "--partition=msismall" p.sbatch_args);
+       check "default time" (List.mem "--time=1-00:00:00" p.sbatch_args);
+       check "one node" (List.mem "--nodes=1" p.sbatch_args)
+   | Error e -> failwith e);
+  (match plan ~script:(Some script) [ "-c"; "3"; "job.sh"; "arg1" ] with
+   | Ok p ->
+       check "cmdline wins" (p.cpus = 3 && List.mem "--cpus-per-task=3" p.sbatch_args);
+       check "directive name" (p.job_name = "my job" && List.mem "--mem=1G" p.sbatch_args);
+       check "late directive ignored" (List.mem "--time=1-00:00:00" p.sbatch_args);
+       check "script args" (p.script_args = [ "arg1" ])
+   | Error e -> failwith e);
+  (match plan ~script:None [ "--wrap=python run.py"; "-o"; "logs/%j.log"; "-D"; "/work/x" ] with
+   | Ok p ->
+       check "wrap" (contains "python run.py" p.script && p.job_name = "wrap");
+       check "out kept for the cage" (p.out = Some "logs/%j.log" && p.cage_cwd = "/work/x")
+   | Error e -> failwith e);
+  (match plan [ "--array=0-99"; "-c"; "4"; "job.sh" ] with
+   | Ok p -> check "array throttled" (List.mem "--array=0-99%2" p.sbatch_args && p.cost = 8)
+   | Error e -> failwith e);
+  (match plan [ "--array=0-99%50"; "job.sh" ] with
+   | Ok p -> check "array throttle capped" (List.mem "--array=0-99%2" p.sbatch_args)
+   | Error e -> failwith e);
+  (match plan [ "--array=0-9%1"; "-c"; "4"; "job.sh" ] with
+   | Ok p -> check "array lower throttle kept" (List.mem "--array=0-9%1" p.sbatch_args && p.cost = 4)
+   | Error e -> failwith e);
+  let refused label args = check label (Result.is_error (plan args)) in
+  refused "account" [ "-A"; "other"; "job.sh" ];
+  refused "partition" [ "-p"; "gpu"; "job.sh" ];
+  refused "time" [ "-t"; "2-00:00:00"; "job.sh" ];
+  refused "nodes" [ "-N"; "2"; "job.sh" ];
+  refused "gres" [ "--gres=gpu:1"; "job.sh" ];
+  refused "mail" [ "--mail-user=x@y"; "job.sh" ];
+  refused "qos" [ "-q"; "high"; "job.sh" ];
+  refused "export vars" [ "--export=FOO=1"; "job.sh" ];
+  refused "dependency on others" [ "--dependency=afterok:999"; "job.sh" ];
+  check "dependency on ours" (Result.is_ok (plan [ "--dependency=afterok:100:100_3"; "job.sh" ]));
+  refused "singleton" [ "--dependency=singleton"; "job.sh" ];
+  refused "clusters" [ "-M"; "other"; "job.sh" ];
+  (match plan [ "-o"; "$(touch /tmp/x)"; "job.sh" ] with
+   | Ok p ->
+       let b = B.batch_script ~runner:"/r.sh" ~jobdir:"/j" p in
+       check "batch: no APPTAINERENV" (not (contains "APPTAINERENV" b));
+       check "batch: quoted" (contains "export CORRAL_JOB_OUT='$(touch /tmp/x)'" b)
+   | Error e -> failwith e);
+  check "no shebang refused" (Result.is_error (plan ~script:(Some "echo hi\n") [ "job.sh" ]));
+  check "#SBATCH gres refused" (Result.is_error (plan ~script:(Some "#!/bin/sh\n#SBATCH --gres=gpu:1\n") [ "job.sh" ]));
+  check "wrap and script" (Result.is_error (plan [ "--wrap=x"; "job.sh" ]));
+  (* budget *)
+  let jd = "/state/s/slurm/jobs" in
+  let sq =
+    String.concat "\n"
+      [ "500|4|/state/s/slurm/jobs/a/batch.sh";            (* ours *)
+        "501|2|/state/s/slurm/jobs/b/batch.sh";            (* array, running task *)
+        "501|3|/state/s/slurm/jobs/b/batch.sh";            (* its pending record: Slurm raised it *)
+        "502|8|/home/me/other.sh";                         (* not ours *)
+        "503|8|/state/s/slurm/jobs/../x/batch.sh";         (* not a job dir *)
+        "504|8|/state/s/slurm/jobs/c/d/batch.sh";          (* nested *)
+        "505|8|/state/s/slurm/jobsX/e/batch.sh";
+        "junk"; "" ]
+  in
+  let lv = B.parse_live ~jobs_dir:jd sq in
+  check "live: ours only" (List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) = [ "500"; "501" ]);
+  (match B.usage ~at_once:(fun d -> Some (if d = jd ^ "/b" then 2 else 1)) lv with
+   | Ok u -> check "usage: max cpus x at once" (List.assoc "500" u = 4 && List.assoc "501" u = 6 && B.total u = 10)
+   | Error e -> failwith e);
+  check "usage: unknown tasks at once refuses"
+    (Result.is_error (B.usage ~at_once:(fun d -> if d = jd ^ "/b" then None else Some 1) lv));
+  check "usage: zero refuses" (Result.is_error (B.usage ~at_once:(fun _ -> Some 0) lv));
+  (match plan [ "-c"; "4"; "-n"; "2"; "job.sh" ] with
+   | Ok p ->
+       check "fits" (B.over_budget c ~used:2 p = None);
+       check "over" (match B.over_budget c ~used:3 p with Some m -> contains "Ask your human" m | None -> false)
+   | Error e -> failwith e);
+  (match plan [ "-c"; "11"; "job.sh" ] with
+   | Ok p -> check "alone over" (B.over_budget c ~used:0 p <> None)
+   | Error e -> failwith e);
+  (* framing *)
+  let field k v = Printf.sprintf "%s %d\n%s\n" k (String.length v) v in
+  let req = "corral-slurm 1\n" ^ field "cmd" "sbatch" ^ field "cwd" "/work" ^ field "arg" "a\nb" ^ field "arg" ""
+            ^ field "script" "#!/bin/sh\necho\n" ^ "end\n" in
+  (match B.decode req with
+   | Ok r -> check "decode" (r.cmd = "sbatch" && r.cwd = "/work" && r.args = [ "a\nb"; "" ] && r.script = Some "#!/bin/sh\necho\n")
+   | Error e -> failwith e);
+  check "decode bad cmd" (Result.is_error (B.decode ("corral-slurm 1\n" ^ field "cmd" "srun" ^ field "cwd" "/" ^ "end\n")));
+  check "decode bad length" (Result.is_error (B.decode "corral-slurm 1\ncmd 99\nsbatch\nend\n"));
+  check "decode relative cwd" (Result.is_error (B.decode ("corral-slurm 1\n" ^ field "cmd" "squeue" ^ field "cwd" "work" ^ "end\n")));
+  check "decode extra field" (Result.is_error (B.decode ("corral-slurm 1\n" ^ field "cmd" "squeue" ^ field "cwd" "/" ^ field "env" "x" ^ "end\n")));
+  check "reply" (B.encode_reply ~rc:1 ~out:"ab" ~err:"c" = "corral-slurm 1 1 2 1\nabc");
+  check "id of file" (B.id_of_file "12-34.req" = Some "12-34" && B.id_of_file "x.req" = None && B.id_of_file "12-34.json" = None);
+  (* scripts *)
+  bash_n "shim" B.shim_script;
+  let on = { (policy ()) with apptainer = { (policy ()).apptainer with submit = { Policy.no_submit with sub_enable = true } } } in
+  let o = opts () in
+  bash_n "runner fenced" (Apptainer.job_runner on o);
+  bash_n "job-init fenced" (Apptainer.job_init on);
+  let unf = { on with egress = { on.egress with mode = Policy.Unrestricted } } in
+  bash_n "runner open" (Apptainer.job_runner unf o);
+  check "runner open has resolv" (contains "/etc/resolv.conf" (Apptainer.job_runner unf o));
+  let r = Apptainer.job_runner on o in
+  check "runner fenced proxy" (contains "corral-egress-proxy" r && contains "'--network' 'none'" r);
+  check "runner no mailboxes" (not (contains "/slurm/mbox" r) && not (contains "/mbox/req" r));
+  check "runner own run dir" (contains "--bind \"$R:/run/corral\"" r);
+  check "runner fresh dirs" (contains "R=$(mktemp -d" r && contains "TMPW=$(mktemp -d" r);
+  check "runner no-eval" (contains "--no-eval" r);
+  check "runner job env after proxy" (index_of "${!CORRAL_JOB_@}" r > index_of "corral-egress-proxy" r);
+  check "runner: TERM while starting is passed on" (contains "TERMED=1" r && contains "[ -n \"$TERMED\" ] && kill -TERM \"$CHILD\"" r);
+  check "job-init relay" (contains "--relay-from" (Apptainer.job_init on));
+  check "job-init unfenced no relay" (not (contains "--relay-from" (Apptainer.job_init unf)));
+  let dsts = List.map (fun (b : Apptainer.bind) -> b.dst) (Apptainer.binds on o) in
+  check "slurm mounts" (List.mem "/run/corral/slurm/req" dsts && List.mem "/run/corral/slurm/rep" dsts);
+  check "slurm mounts after run"
+    (let idx x = let rec go i = function [] -> -1 | y :: r -> if y = x then i else go (i + 1) r in go 0 dsts in
+     idx "/run/corral" < idx "/run/corral/slurm/req");
+  check "no slurm mounts when off"
+    (not (List.mem "/run/corral/slurm/req" (List.map (fun (b : Apptainer.bind) -> b.dst) (Apptainer.binds (policy ()) o))));
+  List.iter
+    (fun (s, d) -> check ("mount " ^ d) (List.mem d dsts && contains "/slurm/mbox/" s))
+    (B.mounts ~s:"/state/myproject/apptainer");
+  let j = Apptainer.job_script ~corral:"/opt/corral" on o in
+  bash_n "job with broker" j;
+  check "job starts broker" (contains "'/opt/corral' apptainer-slurm-broker \"$S\"" j && contains "kill \"$SLURMB\"" j);
+  check "job without broker" (not (contains "slurm-broker" (Apptainer.job_script (policy ()) o)));
+  (* instructions *)
+  let ins = Render.instructions ~backend:Render.Apptainer ~agent:on.agent on in
+  check "instructions" (contains "## Slurm jobs" ins && contains "10 CPUs" ins);
+  check "no instructions when off" (not (contains "## Slurm jobs" (Render.instructions ~backend:Render.Apptainer ~agent:(policy ()).agent (policy ()))));
+  (* policy round trip *)
+  let u = { Policy.no_submit with sub_enable = true; sub_max_cpus = 6; sub_partitions = [ "a"; "b" ]; sub_account = Some "x" } in
+  let p2 = { on with apptainer = { on.apptainer with submit = u } } in
+  match Policy.of_json (Policy.to_json p2) with
+  | Ok p' -> check "policy round trip" (p'.apptainer.submit = u)
+  | Error e -> failwith e
 
 let test_skills () =
   List.iter
@@ -868,6 +1055,7 @@ let cases =
     "wrappers", test_wrappers;
     "panes", test_panes;
     "skills", test_skills;
+    "slurm", test_slurm;
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;

@@ -86,8 +86,9 @@
         # main.exe shells out to nickel (policy export) and git
         # (project-root + identity lookups). Without these on the
         # sandbox PATH, the CLI tests can't reach Validate.tools /
-        # Boot.run.
-        nativeCheckInputs = [ pkgs.git pkgs.nickel ];
+        # Boot.run. test_apptainer.ml runs the corral-pane client, a bash
+        # script that needs jq.
+        nativeCheckInputs = [ pkgs.git pkgs.nickel pkgs.jq ];
 
         propagatedBuildInputs = ocamlDeps;
 

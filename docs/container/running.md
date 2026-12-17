@@ -224,3 +224,90 @@ corral-pane inbox                                # your unread messages
   was started before `panes.enable` was set: restart it.
 
 How it works, and its limits: [docs/dev/panes.md](../dev/panes.md).
+
+## Slurm jobs from the cage
+
+Agents in a cage can start Slurm jobs of their own (a Snakemake pipeline,
+an array of runs), within limits you set. Each job runs **inside the cage's
+image**, with the same mounts, `$HOME` and network fence, on whatever node
+Slurm picks: it can do nothing the cage could not, except use the CPUs it
+was given.
+
+**Turn it on** in the host file, then restart the session:
+
+```nickel
+apptainer.slurm.submit = {
+  enable = true,
+  maxCpus = 10,            # CPUs held at once by the cage's running and queued jobs
+  arrayThrottle = 2,       # array tasks running at once (--array=...%2 is added)
+  maxTime = "24:00:00",    # the longest --time, and the default
+  # account = "",          # "" = slurm.account, else your default account
+  # partitions = [],       # allowed, first = default; [] = slurm.partition
+},
+```
+
+In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual.
+`srun` and `salloc` do not, so Snakemake's Slurm executor does not yet
+either (its jobs run their steps with `srun`):
+
+```bash
+sbatch -c 4 --mem=8G -t 2:00:00 -o logs/%x-%j.out run.sh arg1
+sbatch --array=0-99 --wrap "python step.py \$SLURM_ARRAY_TASK_ID"
+squeue                      # only this cage's jobs
+sacct -j 123 -o JobID,Elapsed,MaxRSS,TotalCPU
+scancel 123                 # only this cage's jobs
+```
+
+- **A job over the budget is refused,** with a message telling the agent to
+  ask you. So are other accounts or partitions, longer times, GPUs, QOS,
+  mail, node lists and `--exclusive`.
+- **Output files are the cage's paths,** opened inside the cage
+  (`--output`, else `slurm-%j.out` where sbatch ran).
+- **A broker on the cage's node** does the work; the cage's job starts it,
+  so it lives as long as the session, under `--submit` and `--attach-to`
+  alike. Its log is `<stateDir>/apptainer/slurm/broker.log`; each job's
+  files (the script, a host-side log of the runner) are under
+  `<stateDir>/apptainer/slurm/jobs/`.
+- The jobs outlive the cage: ending the session does not cancel them.
+
+**Snakemake:** use the `cluster-generic` executor (the `slurm` executor's
+jobs run their steps with `srun`, which jobs from the cage lack). A profile,
+`profiles/corral-slurm/config.yaml`:
+
+```yaml
+executor: cluster-generic
+cluster-generic-submit-cmd: >-
+  mkdir -p logs/slurm/{rule} &&
+  sbatch --parsable --job-name=smk-{rule}
+  --cpus-per-task={threads} --mem={resources.mem_mb}M
+  --time={resources.runtime}
+  --output=logs/slurm/{rule}/%j.out
+cluster-generic-status-cmd: bash profiles/corral-slurm/status.sh
+cluster-generic-cancel-cmd: scancel
+jobs: 4                      # threads x jobs within maxCpus
+max-status-checks-per-second: 1
+latency-wait: 60
+default-resources:
+  mem_mb: 4000
+  runtime: 60                # minutes, at most maxTime
+```
+
+and `profiles/corral-slurm/status.sh`:
+
+```bash
+#!/usr/bin/env bash
+st=$(sacct -j "$1" -X -n -P -o State 2>/dev/null | head -1)
+st=${st%% *}
+[ -z "$st" ] && st=$(squeue -j "$1" -h -o %T 2>/dev/null | head -1)
+case "$st" in
+  COMPLETED) echo success ;;
+  ""|PENDING|RUNNING|REQUEUED|REQUEUE_*|RESIZING|SUSPENDED|CONFIGURING|COMPLETING|STAGE_OUT|SIGNALING) echo running ;;
+  *) echo failed ;;
+esac
+```
+
+Then `snakemake --profile profiles/corral-slurm`. Each job runs that rule
+with `python -m snakemake` in the image, with no srun. The `mkdir` matters:
+the output file is opened in the cage, in a directory that must exist.
+
+How it works, and its limits: [docs/dev/slurm.md](../dev/slurm.md).

@@ -93,6 +93,19 @@ let no_image_store =
 
 type panes = { enable : bool; max_panes : int }
 
+type submit = {
+  sub_enable : bool;
+  sub_max_cpus : int;
+  sub_array_throttle : int;
+  sub_account : string option;
+  sub_partitions : string list;
+  sub_max_time : string;
+}
+
+let no_submit =
+  { sub_enable = false; sub_max_cpus = 10; sub_array_throttle = 2; sub_account = None;
+    sub_partitions = []; sub_max_time = "24:00:00" }
+
 let no_panes = { enable = false; max_panes = 8 }
 
 type apptainer = {
@@ -109,12 +122,14 @@ type apptainer = {
   build : image_build;
   store : image_store;
   panes : panes;
+  submit : submit;
 }
 
 let no_apptainer =
   { image = None; account = None; partition = None; time = None; gpu = None;
     exclude = []; exclude_launch_node = true; job_name = None; binds = []; site_env = [];
-    build = default_image_build; store = no_image_store; panes = no_panes }
+    build = default_image_build; store = no_image_store; panes = no_panes;
+    submit = no_submit }
 
 type docker_runtime = Runtime_auto | Runtime_docker | Runtime_podman
 type docker_user = User_auto | User_host | User_root
@@ -501,6 +516,22 @@ let parse_panes j =
   { enable = in_field_or "enable" false must_bool j;
     max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j }
 
+let parse_submit j =
+  let num k d =
+    in_field_or k d
+      (function
+        | `Int n when n > 0 -> n
+        | `Float f when f >= 1. -> int_of_float f
+        | _ -> fail "apptainer.slurm.submit.%s: a positive number" k)
+      j
+  in
+  { sub_enable = in_field_or "enable" false must_bool j;
+    sub_max_cpus = num "maxCpus" 10;
+    sub_array_throttle = num "arrayThrottle" 2;
+    sub_account = opt_str (in_field_or "account" "" must_string j);
+    sub_partitions = List.filter (( <> ) "") (in_field_or "partitions" [] string_list j);
+    sub_max_time = in_field_or "maxTime" "24:00:00" must_string j }
+
 let parse_apptainer j =
   let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
   {
@@ -519,6 +550,7 @@ let parse_apptainer j =
     build = in_field_or "build" default_image_build parse_image_build j;
     store = in_field_or "store" no_image_store parse_image_store j;
     panes = in_field_or "panes" no_panes parse_panes j;
+    submit = in_field_or "slurm" no_submit (fun s -> in_field_or "submit" no_submit parse_submit s) j;
   }
 
 let parse_docker j =
@@ -853,7 +885,13 @@ let json_of_apptainer (a : apptainer) =
       `Assoc
         [ "account", s a.account; "partition", s a.partition; "time", s a.time;
           "gpu", s a.gpu; "exclude", json_of_string_list a.exclude;
-          "excludeLaunchNode", `Bool a.exclude_launch_node; "jobName", s a.job_name ];
+          "excludeLaunchNode", `Bool a.exclude_launch_node; "jobName", s a.job_name;
+          "submit",
+          (let u = a.submit in
+           `Assoc
+             [ "enable", `Bool u.sub_enable; "maxCpus", `Int u.sub_max_cpus;
+               "arrayThrottle", `Int u.sub_array_throttle; "account", s u.sub_account;
+               "partitions", json_of_string_list u.sub_partitions; "maxTime", `String u.sub_max_time ]) ];
       "binds",
       `List
         (List.map

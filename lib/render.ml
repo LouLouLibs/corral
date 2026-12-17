@@ -117,6 +117,35 @@ in this container, and with the user's terminal (rex).
 - Everything runs in this container: nothing reaches the host. Close the
   panes you opened when you are done.
 |};
+  (if backend = Apptainer && p.apptainer.submit.sub_enable then
+     let u = p.apptainer.submit in
+     Buffer.add_string buf
+       (Printf.sprintf
+          {|
+## Slurm jobs
+
+`sbatch`, `squeue`, `scancel` and `sacct` work here (`srun` and
+`salloc` do not, so for Snakemake use the `cluster-generic` executor with
+`sbatch --parsable`, not the `slurm` one). A broker outside the container checks each job and runs it
+**inside this container's image**, with the same mounts and network rules,
+on another node: write the job as if it ran here.
+
+- Limits: your running and queued jobs together hold at most **%d CPUs**
+  (an array counts the tasks allowed to run at once); arrays run at most
+  **%d** tasks at once (`--array=...%%%d` is added); `--time` at most
+  **%s** (also the default)%s. Over the limit, sbatch refuses: ask the
+  user first, do not split the job to get around it.
+- Run one small job first, check its output and its real use (`sacct -j ID
+  -o JobID,Elapsed,MaxRSS,TotalCPU`), and size the rest from it.
+- `squeue` and `sacct` show only the jobs submitted from here; `scancel`
+  cancels only those. No GPUs, mail, QOS or node choice.
+- Output lands where you say (`--output`, else `slurm-%%j.out` in the
+  directory you submitted from), as written from inside the container.
+|}
+          u.sub_max_cpus u.sub_array_throttle u.sub_array_throttle u.sub_max_time
+          (match u.sub_partitions with
+           | [] -> ""
+           | ps -> "; partitions: " ^ String.concat ", " (List.map (Printf.sprintf "`%s`") ps))));
   Buffer.add_string buf
     (if ct then
        "\n## Network egress\n\nOnly these hosts are reachable (everything else \

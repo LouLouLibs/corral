@@ -20,6 +20,11 @@ corral apptainer --policy P shell               # reconnect from a cluster node
   `--time`, `--partition`, `--account` or `--gpu gpu:1` as needed.
   Submission normally excludes the launch node. Use
   `--no-exclude-launch-node` to disable that automatic exclusion.
+- `apptainer.slurm.submit.enable` lets agents in the cage submit their own
+  jobs (run in the image, within `maxCpus`, `arrayThrottle`, `maxTime`).
+  Its broker starts with the job: restart the session after turning it on.
+  Broker log: `S/slurm/broker.log`; each job's files: `S/slurm/jobs/`.
+  Cage jobs outlive the cage; cancel them separately if needed.
 - To start a new step in an existing allocation, use
   `corral apptainer --policy P --attach-to JOBID`. Its resources come
   from the allocation. This starts an instance. Use `shell` to rejoin one.
@@ -65,4 +70,4 @@ Set `apptainer.panes.enable = true` before launch. Run the session's
 Check `S/panes/broker.log` for pane failures. Agent messages use the
 session bus independently of the broker.
 
-See `docs/container/running.md`, `docs/container/index.md` and `docs/dev/panes.md`.
+See `docs/container/running.md`, `docs/container/index.md`, `docs/dev/panes.md` and `docs/dev/slurm.md`.

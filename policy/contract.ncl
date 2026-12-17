@@ -325,6 +325,25 @@
         # The Slurm job name, as squeue and sacct show it. "" =
         # corral-<guest.hostname>.
         jobName | String | default = "",
+        # Slurm jobs from the cage (docs/dev/slurm.md): sbatch, squeue,
+        # scancel and sacct in the cage ask a broker outside, which runs
+        # every job inside this image with the cage's binds and fence,
+        # within these limits. Queries and scancel see only the cage's jobs.
+        submit | {
+          enable | Bool | default = false,
+          # CPUs held at once by the cage's running and queued jobs (an
+          # array counts its tasks allowed to run at once).
+          maxCpus | Number | default = 10,
+          # Array tasks running at once: --array=...%N, capped to this.
+          arrayThrottle | Number | default = 2,
+          # Charged to this account; "" = slurm.account, else your default.
+          account | String | default = "",
+          # Allowed partitions, the first the default; [] = slurm.partition,
+          # else the cluster's default only.
+          partitions | Array String | default = [],
+          # The longest --time, and the default one.
+          maxTime | String | default = "24:00:00",
+        } | default = {},
       } | default = {},
       # Host paths bound into the cage, after the project and before
       # --bind. Absolute paths; target "" = same path as source. An
