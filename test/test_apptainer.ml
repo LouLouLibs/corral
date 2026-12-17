@@ -201,6 +201,44 @@ let test_panes () =
   check "open tab with command"
     (got (r {|"verb":"open","label":"rev","place":"tab","command":"claude"|})
      = Ok ("1-2", Panes.Open { label = Some "rev"; place = Panes.Tab; from = None; command = Some "claude" }));
+  check "float, default bounds"
+    (got (r {|"verb":"open","place":"float"|})
+     = Ok ("1-2", Panes.Open { label = None; place = Panes.Float Panes.default_bounds; from = None; command = None }));
+  check "float with bounds"
+    (got (r {|"verb":"open","place":"float","bounds":[0.5,0,0.5,1]|})
+     = Ok ("1-2", Panes.Open { label = None; place = Panes.Float (0.5, 0., 0.5, 1.); from = None; command = None }));
+  check "bounds inside the window" (is_err (r {|"verb":"open","place":"float","bounds":[0.5,0,0.6,1]|}));
+  check "bounds: four numbers" (is_err (r {|"verb":"open","place":"float","bounds":[0.5,0,0.5]|}));
+  check "bounds: positive size" (is_err (r {|"verb":"open","place":"float","bounds":[0.1,0.1,0,0.5]|}));
+  (let fa =
+     Panes.float_args ~jobid:"42" ~instance:"corral-h" ~nonce:"abc123" ~session:"session:9"
+       ~window:(Some "window:3") ~label:(Some "rev") ~bounds:(0.1, 0.2, 0.5, 0.6) ~command:(Some "claude")
+   in
+   match fa with
+   | [ "api"; "call"; "session.new_layer"; js ] ->
+       let j = Yojson.Safe.from_string js in
+       let g k = match j with `Assoc l -> List.assoc_opt k l | _ -> None in
+       check "float: session, window, bounds, unfocused"
+         (g "session_id" = Some (`String "session:9") && g "window_id" = Some (`String "window:3")
+          && g "bounds" = Some (`List [ `Float 0.1; `Float 0.2; `Float 0.5; `Float 0.6 ])
+          && g "focus" = Some (`Bool false));
+       let script =
+         match g "layout" with
+         | Some (`Assoc [ ("block", `Assoc b) ]) -> (
+             check "float: label" (List.assoc_opt "label" b = Some (`String "rev"));
+             match List.assoc_opt "options" b with
+             | Some (`Assoc o) -> (
+                 check "float: no shell" (List.assoc_opt "shell" o = Some (`String "none"));
+                 match List.assoc_opt "command" o with
+                 | Some (`List [ `String "sh"; `String "-c"; `String sc ]) -> sc
+                 | _ -> "")
+             | _ -> "")
+         | _ -> ""
+       in
+       bash_n "float pane script" script;
+       check "float: same program as a split, with its nonce"
+         (contains "exec srun --overlap --jobid '42'" script && contains "'CORRAL_PANE_NONCE=abc123'" script)
+   | _ -> check "float: rex api call session.new_layer" false);
   check "deadline" (match req (r {|"verb":"ls","deadline":5|}) with Ok e -> e.deadline = Some 5. | _ -> false);
   check "needs v" (is_err {|{"id":"1-2","verb":"ls"}|});
   check "other version" (is_err {|{"v":2,"id":"1-2","verb":"ls"}|});

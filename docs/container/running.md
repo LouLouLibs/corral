@@ -187,6 +187,8 @@ the life of the job. In the cage, the agent (or you) then uses
 corral-pane open --label tests -- make test      # split this pane: a pane in the current tab
 corral-pane open --below --label logs            # the same, stacked under
 corral-pane open --tab --label work              # a new tab
+corral-pane open --float --label peek -- htop    # a floating pane over the current tab
+corral-pane open --bounds 0.5,0,0.5,1 --label side   # a float on the right half (x,y,w,h fractions)
 corral-pane open --from work --label rev -- claude   # split "work": a second pane in that tab
 corral-pane ls                                   # the panes corral-pane opened
 corral-pane read tests -n 40                     # a pane's screen

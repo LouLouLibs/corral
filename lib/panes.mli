@@ -54,7 +54,12 @@ val is_id : string -> bool
 val id_of_file : string -> string option
 (** ["<id>.json"] to its id; None for any other name. *)
 
-type place = Right | Below | Tab
+type place = Right | Below | Tab | Float of (float * float * float * float)
+(** [Float (x, y, w, h)]: a floating layer over the anchor's window,
+    as fractions of it. *)
+
+val default_bounds : float * float * float * float
+val bounds_ok : float * float * float * float -> bool
 
 type request =
   | Open of { label : string option; place : place; from : string option; command : string option }
@@ -93,6 +98,19 @@ val open_args :
   place:place ->
   command:string option ->
   string list
+
+val float_args :
+  jobid:string ->
+  instance:string ->
+  nonce:string ->
+  session:string ->
+  window:string option ->
+  label:string option ->
+  bounds:float * float * float * float ->
+  command:string option ->
+  string list
+(** [rex api call session.new_layer ARGS], running the same program as a
+    split. *)
 
 val send_args : block:string -> text:string -> string list
 val key_args : block:string -> keys:string list -> string list
