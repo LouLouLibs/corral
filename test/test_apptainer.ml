@@ -517,8 +517,7 @@ let test_slurm () =
     { B.max_cpus = 10; array_throttle = 2; account = Some "acct"; partitions = [ "msismall"; "msilarge" ];
       max_time = 86400; runner = "/state/s/slurm/run-job.sh" }
   in
-  let ledger = [ { B.id = "100"; cost = 4; name = "old"; at = 0. } ] in
-  let plan ?(script = Some "#!/bin/bash\necho hi\n") args = B.plan c ~ledger ~cwd:"/work/sub" ~args ~script in
+  let plan ?(script = Some "#!/bin/bash\necho hi\n") args = B.plan c ~known:[ "100" ] ~cwd:"/work/sub" ~args ~script in
   (match plan [ "job.sh" ] with
    | Ok p ->
        check "defaults" (p.cpus = 1 && p.cost = 1 && p.job_name = "job.sh" && p.cage_cwd = "/work/sub");
@@ -559,12 +558,34 @@ let test_slurm () =
   refused "export vars" [ "--export=FOO=1"; "job.sh" ];
   refused "dependency on others" [ "--dependency=afterok:999"; "job.sh" ];
   check "dependency on ours" (Result.is_ok (plan [ "--dependency=afterok:100:100_3"; "job.sh" ]));
+  refused "singleton" [ "--dependency=singleton"; "job.sh" ];
+  refused "clusters" [ "-M"; "other"; "job.sh" ];
+  (match plan [ "-o"; "$(touch /tmp/x)"; "job.sh" ] with
+   | Ok p ->
+       let b = B.batch_script ~runner:"/r.sh" ~jobdir:"/j" p in
+       check "batch: no APPTAINERENV" (not (contains "APPTAINERENV" b));
+       check "batch: quoted" (contains "export CORRAL_JOB_OUT='$(touch /tmp/x)'" b)
+   | Error e -> failwith e);
   check "no shebang refused" (Result.is_error (plan ~script:(Some "echo hi\n") [ "job.sh" ]));
   check "#SBATCH gres refused" (Result.is_error (plan ~script:(Some "#!/bin/sh\n#SBATCH --gres=gpu:1\n") [ "job.sh" ]));
   check "wrap and script" (Result.is_error (plan [ "--wrap=x"; "job.sh" ]));
   (* budget *)
-  check "in use" (B.in_use ~ledger:[ { B.id = "1"; cost = 4; name = ""; at = 0. }; { B.id = "2"; cost = 3; name = ""; at = 0. };
-                                     { B.id = "3"; cost = 2; name = ""; at = 1000. } ] ~active:[ "1" ] ~now:1005. = 6);
+  let jd = "/state/s/slurm/jobs" in
+  let sq =
+    String.concat "\n"
+      [ "500|4|/state/s/slurm/jobs/a/batch.sh";            (* ours *)
+        "501|2|/state/s/slurm/jobs/b/batch.sh";            (* array, running task *)
+        "501|3|/state/s/slurm/jobs/b/batch.sh";            (* its pending record: Slurm raised it *)
+        "502|8|/home/me/other.sh";                         (* not ours *)
+        "503|8|/state/s/slurm/jobs/../x/batch.sh";         (* not a job dir *)
+        "504|8|/state/s/slurm/jobs/c/d/batch.sh";          (* nested *)
+        "505|8|/state/s/slurm/jobsX/e/batch.sh";
+        "junk"; "" ]
+  in
+  let lv = B.parse_live ~jobs_dir:jd sq in
+  check "live: ours only" (List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) = [ "500"; "501" ]);
+  let u = B.usage ~at_once:(fun d -> if d = jd ^ "/b" then 2 else 1) lv in
+  check "usage: max cpus x at once" (List.assoc "500" u = 4 && List.assoc "501" u = 6 && B.total u = 10);
   (match plan [ "-c"; "4"; "-n"; "2"; "job.sh" ] with
    | Ok p ->
        check "fits" (B.over_budget c ~used:2 p = None);
@@ -599,6 +620,9 @@ let test_slurm () =
   check "runner fenced proxy" (contains "corral-egress-proxy" r && contains "'--network' 'none'" r);
   check "runner no mailboxes" (not (contains "/slurm/mbox" r) && not (contains "/mbox/req" r));
   check "runner own run dir" (contains "--bind \"$R:/run/corral\"" r);
+  check "runner fresh dirs" (contains "R=$(mktemp -d" r && contains "TMPW=$(mktemp -d" r);
+  check "runner no-eval" (contains "--no-eval" r);
+  check "runner job env after proxy" (index_of "${!CORRAL_JOB_@}" r > index_of "corral-egress-proxy" r);
   check "job-init relay" (contains "--relay-from" (Apptainer.job_init on));
   check "job-init unfenced no relay" (not (contains "--relay-from" (Apptainer.job_init unf)));
   let dsts = List.map (fun (b : Apptainer.bind) -> b.dst) (Apptainer.binds on o) in

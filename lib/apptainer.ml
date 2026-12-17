@@ -629,20 +629,23 @@ let job_runner ?is_file (p : Policy.t) o =
   line "IMAGE=%s" (q o.image);
   line "J=\"$1\"; shift";
   line "T=\"${SLURM_JOB_ID:-$$}\"";
-  line "R=\"$J/run-$T\"";
-  line "mkdir -p -m 700 \"$R/job\"";
-  line "cp \"$J/script\" \"$R/job/script\"";
-  line "chmod 700 \"$R/job/script\"";
-  line "PROXY= TMPW=";
+  line "PROXY= TMPW= R= CHILD=";
   line "cleanup() {";
   line "  [ -n \"$PROXY\" ] && kill \"$PROXY\" 2>/dev/null || true";
   line "  [ -n \"$TMPW\" ] && rm -rf \"$TMPW\" || true";
-  line "  rm -rf \"$R\" || true";
+  line "  [ -n \"$R\" ] && rm -rf \"$R\" || true";
   line "}";
   line "trap cleanup EXIT";
-  line "trap 'exit 143' TERM INT";
+  line "trap 'if [ -n \"$CHILD\" ]; then kill -TERM \"$CHILD\" 2>/dev/null; else exit 143; fi' TERM INT";
+  (* Fresh dirs every attempt: the job can write in its run dir (it is
+     /run/corral there), and a requeue after a crash that skipped the
+     cleanup must not find, and follow, what it left. *)
+  line "R=$(mktemp -d \"$J/run-$T.XXXXXX\")";
+  line "mkdir -m 700 \"$R/job\"";
+  line "cp \"$J/script\" \"$R/job/script\"";
+  line "chmod 700 \"$R/job/script\"";
   if fenced p then begin
-    line "apptainer exec %s \\" (words common_flags);
+    line "apptainer exec %s --no-eval \\" (words common_flags);
     line "    --bind /etc/resolv.conf:/etc/resolv.conf:ro --bind /etc/hosts:/etc/hosts:ro \\";
     line "    --bind \"$S/etc:%s:ro\" --bind \"$R:%s\" \\" etc run_dir;
     line "    \"$IMAGE\" corral-egress-proxy %s \\" (words (proxy_args p));
@@ -651,16 +654,15 @@ let job_runner ?is_file (p : Policy.t) o =
     line "for _ in $(seq 60); do [ -S \"$R/egress.sock\" ] && break; sleep 0.5; done";
     line "[ -S \"$R/egress.sock\" ] || { echo 'corral: egress proxy did not start:' >&2; tail -20 \"$J/proxy-$T.log\" >&2; exit 1; }"
   end;
-  line "# The job's Slurm variables, into the image (--cleanenv drops the rest).";
-  line "for v in ${!SLURM_@}; do export \"APPTAINERENV_$v=${!v}\"; done";
-  line "TMPW=\"${TMPDIR:-/tmp}/corral-job-$T\"";
-  line "mkdir -p -m 700 \"$TMPW\"";
+  line "# Only now, after the proxy started: the job's Slurm variables and its";
+  line "# settings (cage values), into the image; --no-eval keeps them literal.";
+  line "for v in ${!SLURM_@} ${!CORRAL_JOB_@}; do export \"APPTAINERENV_$v=${!v}\"; done";
+  line "TMPW=$(mktemp -d \"${TMPDIR:-/tmp}/corral-job-$T.XXXXXX\")";
   let net = if fenced p || airgap p then [ "--net"; "--network"; "none" ] else [] in
   let flags =
     common_flags @ net @ [ "--hostname"; guest_hostname p; "--home"; home_dir o ^ ":" ^ home p ]
   in
-  line "set +e";
-  line "apptainer exec %s \\" (words flags);
+  line "apptainer exec %s --no-eval \\" (words flags);
   line "    --workdir \"$TMPW\" \\";
   List.iter (fun bd -> line "    %s \\" (bind_flag bd)) (binds ?is_file ~for_job:true p o);
   line "    --bind \"$R:%s\" \\" run_dir;
@@ -668,8 +670,14 @@ let job_runner ?is_file (p : Policy.t) o =
     List.iter
       (fun f -> line "    %s \\" (bind_flag { src = f; dst = f; ro = true }))
       [ "/etc/resolv.conf"; "/etc/hosts" ];
-  line "    \"$IMAGE\" /bin/bash %s/job-init.sh \"$@\"" etc;
-  line "exit $?";
+  line "    \"$IMAGE\" /bin/bash %s/job-init.sh \"$@\" &" etc;
+  (* In the background, so a TERM (scancel) is handled at once and
+     passed on; wait again until it is really gone. *)
+  line "CHILD=$!";
+  line "set +e";
+  line "wait \"$CHILD\"; rc=$?";
+  line "while kill -0 \"$CHILD\" 2>/dev/null; do wait \"$CHILD\"; rc=$?; done";
+  line "exit $rc";
   Buffer.contents b
 
 (* /etc/corral/job-init.sh: in the image, for a job. The output paths
@@ -724,7 +732,8 @@ else
 fi
 if [ -n "${CORRAL_JOB_IN:-}" ]; then exec < "$(expand "$CORRAL_JOB_IN")" || exit 1; else exec < /dev/null; fi
 unset CORRAL_JOB_CWD CORRAL_JOB_OUT CORRAL_JOB_ERR CORRAL_JOB_IN CORRAL_JOB_APPEND
-/run/corral/job/script "$@" &
+# Explicit stdin: a background job in a script gets /dev/null otherwise.
+/run/corral/job/script "$@" <&0 &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
 wait "$child"; rc=$?

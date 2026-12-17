@@ -75,14 +75,23 @@ val directives : string -> string list
 
 (** {1 sbatch} *)
 
-type entry = { id : string; cost : int; name : string; at : float }
-(** A job this cage submitted. [cost]: CPUs it holds at most at once. *)
+type entry = { id : string; name : string; at : float }
+(** A job this cage submitted (history: sacct, dependencies). *)
 
-val in_use : ledger:entry list -> active:string list -> now:float -> int
+val parse_live : jobs_dir:string -> string -> (string * int * string) list
+(** [squeue -a -h -u USER -o "%F|%C|%o"] to the cage's live jobs: those
+    whose batch script is a [batch.sh] in [jobs_dir]. (base id, CPUs per
+    task, job dir). *)
+
+val usage : at_once:(string -> int) -> (string * int * string) list -> (string * int) list
+(** CPUs each live job holds at most at once. *)
+
+val total : (string * int) list -> int
 
 type plan = {
   sbatch_args : string list;
   cpus : int;
+  at_once : int;
   cost : int;
   job_name : string;
   script : string;
@@ -97,8 +106,9 @@ type plan = {
 }
 
 val plan :
-  config -> ledger:entry list -> cwd:string -> args:string list -> script:string option -> (plan, string) result
-(** What to submit, or why not (an sbatch-style message). *)
+  config -> known:string list -> cwd:string -> args:string list -> script:string option -> (plan, string) result
+(** What to submit, or why not (an sbatch-style message). [known]: the
+    cage's job ids, the only ones a dependency may name. *)
 
 val over_budget : config -> used:int -> plan -> string option
 

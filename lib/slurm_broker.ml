@@ -182,7 +182,8 @@ let refused =
     ("gid", "jobs run as you");
     ("reservation", "reservations are not allowed");
     ("licenses", "licenses are not allowed");
-    ("wckey", "wckeys are not allowed") ]
+    ("wckey", "wckeys are not allowed");
+    ("clusters", "jobs from the cage run on this cluster") ]
 
 let squeue_opts =
   [ flag ~short:'h' "noheader"; o ~short:'o' "format"; o ~short:'O' "Format"; o ~short:'j' "jobs";
@@ -291,7 +292,9 @@ let directives script =
 
 (* --- the ledger: jobs this session submitted ------------------------------------------------ *)
 
-type entry = { id : string; cost : int; name : string; at : float }
+(* History only, for sacct, scancel and dependencies on finished jobs.
+   What is running is never taken from here: see [usage]. *)
+type entry = { id : string; name : string; at : float }
 
 let ledger_keep = 1000
 
@@ -300,18 +303,15 @@ let ledger_of_json j =
   try
     j |> member "jobs" |> to_list
     |> List.map (fun e ->
-           { id = e |> member "id" |> to_string; cost = e |> member "cost" |> to_int;
-             name = e |> member "name" |> to_string; at = e |> member "at" |> to_number })
+           { id = e |> member "id" |> to_string; name = e |> member "name" |> to_string;
+             at = e |> member "at" |> to_number })
   with _ -> []
 
 let ledger_to_json l =
   `Assoc
     [ "v", `Int version;
       "jobs",
-      `List
-        (List.map
-           (fun e -> `Assoc [ "id", `String e.id; "cost", `Int e.cost; "name", `String e.name; "at", `Float e.at ])
-           l) ]
+      `List (List.map (fun e -> `Assoc [ "id", `String e.id; "name", `String e.name; "at", `Float e.at ]) l) ]
 
 let load_ledger ~s =
   match Util.read_file_opt (ledger_file ~s) with
@@ -324,19 +324,56 @@ let save_ledger ~s l =
   Util.write_file ~perm:0o600 tmp (Yojson.Safe.to_string (ledger_to_json l));
   Unix.rename tmp (ledger_file ~s)
 
-(* What is still running or queued: the ledger entries whose id is a
-   job (or array) squeue lists for us, plus anything submitted in the
-   last seconds (squeue may lag). *)
-let in_use ~ledger ~active ~now =
-  List.fold_left
-    (fun acc e -> if List.mem e.id active || now -. e.at < 10. then acc + e.cost else acc)
-    0 ledger
+(* --- what the cage's jobs hold ---------------------------------------------------------------- *)
+
+(* A live job is the cage's when its batch script is a batch.sh in this
+   session's jobs dir: only the broker writes there, and Slurm keeps the
+   path for the job's life (requeues included). So the count survives a
+   broker crash between sbatch and the ledger, a lost ledger, and Slurm
+   raising a job's CPUs (for its memory request): %C is what Slurm
+   gives it. One line per job or pending array record, from
+     squeue -a -h -u USER -o "%F|%C|%o"
+   Returns (job base, CPUs per task, job dir). *)
+let parse_live ~jobs_dir out =
+  let prefix = jobs_dir ^ "/" in
+  let pl = String.length prefix in
+  String.split_on_char '\n' out
+  |> List.filter_map (fun l ->
+         match String.split_on_char '|' l with
+         | base :: cpus :: (_ :: _ as rest) -> (
+             let cmd = String.concat "|" rest |> String.trim in
+             let n = String.length cmd in
+             match (int_opt (String.trim cpus), job_base (String.trim base)) with
+             | Some c, Some b
+               when n > pl + 9
+                    && String.sub cmd 0 pl = prefix
+                    && String.sub cmd (n - 9) 9 = "/batch.sh"
+                    && not (String.contains (String.sub cmd pl (n - pl - 9)) '/') ->
+                 Some (b, c, String.sub cmd 0 (n - 9))
+             | _ -> None)
+         | _ -> None)
+
+(* CPUs each live job holds at most at once: the most CPUs per task Slurm
+   gives any of its records, times its tasks at once ([at_once], from
+   the job dir; 1 for a plain job). *)
+let usage ~at_once live =
+  let bases = List.sort_uniq compare (List.map (fun (b, _, _) -> b) live) in
+  List.map
+    (fun b ->
+      let mine = List.filter (fun (b', _, _) -> b' = b) live in
+      let cpus = List.fold_left (fun m (_, c, _) -> max m c) 0 mine in
+      let _, _, dir = List.hd mine in
+      (b, cpus * max 1 (at_once dir)))
+    bases
+
+let total u = List.fold_left (fun acc (_, c) -> acc + c) 0 u
 
 (* --- sbatch: the plan -------------------------------------------------------------------- *)
 
 type plan = {
   sbatch_args : string list; (* every option sbatch gets, before the batch script *)
   cpus : int;
+  at_once : int;
   cost : int;
   job_name : string;
   script : string;
@@ -354,7 +391,7 @@ let ( let* ) = Result.bind
 
 (* [cwd]: the cage directory sbatch ran in. [script]: the script's text
    (None: --wrap). *)
-let plan (c : config) ~ledger ~cwd ~args ~script =
+let plan (c : config) ~known ~cwd ~args ~script =
   let err fmt = Printf.ksprintf (fun m -> Error m) fmt in
   let* opts, ops, script_args = parse_args ~cmd:"sbatch" args in
   let* () =
@@ -455,11 +492,12 @@ let plan (c : config) ~ledger ~cwd ~args ~script =
             Ok (Some (Printf.sprintf "%s%%%d" body k), min n k))
   in
   let cost = cpus * tasks in
-  let in_ledger id = List.exists (fun e -> e.id = id) ledger in
+  let in_ledger id = List.mem id known in
   let* dependency =
     match value "dependency" with
     | None -> Ok None
-    | Some "singleton" -> Ok (Some "singleton")
+    | Some d when String.length d >= 9 && String.sub d 0 9 = "singleton" ->
+        err "sbatch: --dependency=singleton: it would wait on your other jobs of that name too; name the jobs instead (afterany:ID)"
     | Some d ->
         let types = [ "after"; "afterany"; "afterok"; "afternotok"; "aftercorr" ] in
         let sep = if String.contains d '?' then '?' else ',' in
@@ -471,11 +509,10 @@ let plan (c : config) ~ledger ~cwd ~args ~script =
                   let i = match String.index_opt i '+' with Some k -> String.sub i 0 k | None -> i in
                   match job_base i with Some b -> in_ledger b | None -> false)
                 ids
-          | [ "singleton" ] -> true
           | _ -> false
         in
         if String.split_on_char sep d |> List.for_all check then Ok (Some d)
-        else err "sbatch: --dependency=%s: only on jobs this cage submitted (after, afterany, afterok, afternotok, aftercorr, singleton)" d
+        else err "sbatch: --dependency=%s: only on jobs this cage submitted (after, afterany, afterok, afternotok, aftercorr)" d
   in
   let check k ok what =
     match value k with
@@ -500,7 +537,6 @@ let plan (c : config) ~ledger ~cwd ~args ~script =
   let* nice = check "nice" all_digits "0 or more" in
   let* comment = check "comment" (printable ~max:200) "printable, at most 200 characters" in
   let* kill_dep = check "kill-on-invalid-dep" (fun v -> v = "yes" || v = "no") "yes or no" in
-  let* clusters = check "clusters" (charset (fun c -> alnum c || c = ',' || c = '_' || c = '-')) "cluster names" in
   let* open_mode = check "open-mode" (fun v -> v = "append" || v = "truncate") "append or truncate" in
   let* _export =
     check "export" (fun v -> List.mem (String.uppercase_ascii v) [ "ALL"; "NONE"; "NIL" ])
@@ -529,13 +565,12 @@ let plan (c : config) ~ledger ~cwd ~args ~script =
     @ opt "mem" mem @ opt "mem-per-cpu" mem_per_cpu @ opt "tmp" tmp @ opt "constraint" constraint_
     @ opt "signal" signal @ opt "begin" begin_ @ opt "nice" nice @ opt "comment" comment
     @ opt "dependency" dependency @ opt "kill-on-invalid-dep" kill_dep @ opt "time-min" time_min
-    @ opt "clusters" clusters
     @ (if has "hold" then [ "--hold" ] else [])
     @ (if has "requeue" then [ "--requeue" ] else [])
     @ (if has "no-requeue" then [ "--no-requeue" ] else [])
   in
   Ok
-    { sbatch_args; cpus; cost; job_name; script; script_args; cage_cwd; out; err = errf; input;
+    { sbatch_args; cpus; at_once = tasks; cost; job_name; script; script_args; cage_cwd; out; err = errf; input;
       append = open_mode = Some "append"; parsable = has "parsable"; quiet = has "quiet" }
 
 let over_budget (c : config) ~used (p : plan) =
@@ -554,9 +589,12 @@ let over_budget (c : config) ~used (p : plan) =
 
 let q = Filename.quote
 
-(* What sbatch submits: exports for the caged side, then the runner. *)
+(* What sbatch submits: the job's cage-side settings as plain variables
+   (run-job.sh hands them to the image itself, after the job's proxy is
+   up, and with --no-eval: Apptainer would otherwise expand $(...) in
+   APPTAINERENV_* values), then the runner. *)
 let batch_script ~runner ~jobdir (p : plan) =
-  let env k v = Printf.sprintf "export APPTAINERENV_%s=%s\n" k (q v) in
+  let env k v = Printf.sprintf "export %s=%s\n" k (q v) in
   String.concat ""
     ([ "#!/bin/bash\n";
        "# A job an agent submitted from a corral cage; it runs in the cage's image.\n";
@@ -660,21 +698,37 @@ let run ~tmp argv =
     | exception Unix.Unix_error (e, _, _) -> Printf.eprintf "run: %s\n%!" (Unix.error_message e); 127
   in
   List.iter Unix.close [ fo; fe; null ];
+  (* At most max_output bytes; a read failure is a failure, not "". *)
   let read f =
-    let t = Option.value ~default:"" (Util.read_file_opt f) in
+    let r =
+      match open_in_bin f with
+      | ic ->
+          Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+              let len = in_channel_length ic in
+              let t = really_input_string ic (min len max_output) in
+              Ok (if len > max_output then t ^ "\n[corral: output cut at 4 MiB]\n" else t))
+      | exception Sys_error e -> Error e
+    in
     (try Unix.unlink f with Unix.Unix_error _ -> ());
-    if String.length t > max_output then String.sub t 0 max_output else t
+    r
   in
-  (rc, read out_f, read err_f)
+  match (read out_f, read err_f) with
+  | Ok o, Ok e -> (rc, o, e)
+  | Error e, _ | _, Error e -> (1, "", "corral: could not read the command's output: " ^ e ^ "\n")
 
 let user () = try (Unix.getpwuid (Unix.getuid ())).pw_name with Not_found -> string_of_int (Unix.getuid ())
 
-(* Job ids (array ids as their base) squeue lists for this user. *)
-let active_ids ~tmp =
-  match run ~tmp [ "squeue"; "-h"; "-u"; user (); "-o"; "%F" ] with
-  | 0, out, _ ->
-      Ok (String.split_on_char '\n' out |> List.map String.trim |> List.filter (( <> ) "") |> List.sort_uniq compare)
+(* The cage's live jobs: (base, CPUs per task, job dir). All partitions
+   (-a: hidden ones too) and all states squeue still lists. *)
+let live ~s ~tmp =
+  match run ~tmp [ "squeue"; "-a"; "-h"; "-u"; user (); "-o"; "%F|%C|%o" ] with
+  | 0, out, _ -> Ok (parse_live ~jobs_dir:(jobs_dir ~s) out)
   | _, _, e -> Error (String.trim e)
+
+let at_once dir =
+  match Util.read_file_opt (dir ^ "/at_once") with
+  | Some t -> ( match int_opt (String.trim t) with Some n -> n | None -> 1)
+  | None -> 1
 
 (* --- handling one request -------------------------------------------------------------------- *)
 
@@ -698,82 +752,104 @@ let new_jobdir ~s =
   in
   go 5
 
+let budget_msg (c : config) ~need ~used =
+  Printf.sprintf
+    "sbatch: refused by corral: Slurm gave this job %d CPUs (more than asked, likely for its memory \
+     request; it is cancelled), and this cage's running and queued jobs already hold %d of the %d CPUs \
+     it may use. Ask your human before going over, or ask for less memory per CPU."
+    need used c.max_cpus
+
 let handle ~s (c : config) ~tmp (r : request) =
   let fail e = (1, "", e ^ "\n") in
   let ledger = load_ledger ~s in
-  let ids_of l = List.map (fun e -> e.id) l in
-  match r.cmd with
-  | "sbatch" -> (
-      match plan c ~ledger ~cwd:r.cwd ~args:r.args ~script:r.script with
+  let history = List.map (fun e -> e.id) ledger in
+  match (live ~s ~tmp, r.cmd) with
+  | Error e, _ -> fail (Printf.sprintf "%s: corral: squeue failed, so this cage's jobs cannot be checked: %s" r.cmd e)
+  | Ok lv, "sbatch" -> (
+      let bases = List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) in
+      match plan c ~known:(bases @ history) ~cwd:r.cwd ~args:r.args ~script:r.script with
       | Error e -> fail e
       | Ok p -> (
-          match active_ids ~tmp with
-          | Error e -> fail ("sbatch: refused by corral: squeue failed, so the CPU budget cannot be checked: " ^ e)
-          | Ok active -> (
-              let used = in_use ~ledger ~active ~now:(Unix.gettimeofday ()) in
-              match over_budget c ~used p with
-              | Some e -> fail e
-              | None -> (
-                  let jobdir = new_jobdir ~s in
-                  Util.write_file ~perm:0o700 (jobdir ^ "/script") p.script;
-                  let batch = jobdir ^ "/batch.sh" in
-                  Util.write_file ~perm:0o700 batch (batch_script ~runner:c.runner ~jobdir p);
-                  let host_out =
-                    jobdir ^ if List.exists (fun a -> String.length a > 8 && String.sub a 0 8 = "--array=") p.sbatch_args
-                             then "/slurm-%A_%a.out" else "/slurm-%j.out"
-                  in
-                  let argv =
-                    [ "sbatch"; "--parsable"; "--chdir=" ^ jobdir; "--output=" ^ host_out ] @ p.sbatch_args @ [ batch ]
-                  in
-                  match run ~tmp argv with
-                  | 0, out, e -> (
-                      let id = String.trim out |> String.split_on_char ';' |> List.hd in
-                      match job_base id with
-                      | Some id when id = String.trim id ->
-                          save_ledger ~s ({ id; cost = p.cost; name = p.job_name; at = Unix.gettimeofday () } :: ledger);
-                          Util.write_file ~perm:0o600 (jobdir ^ "/job.id") (id ^ "\n");
-                          let out =
-                            if p.parsable then String.trim out ^ "\n"
-                            else if p.quiet then ""
-                            else Printf.sprintf "Submitted batch job %s\n" id
-                          in
-                          (0, out, e)
-                      | _ -> (1, "", "sbatch: corral could not read the job id: " ^ out ^ e))
-                  | rc, out, e -> (rc, out, e)))))
-  | ("squeue" | "sacct") as cmd -> (
+          let used = total (usage ~at_once lv) in
+          match over_budget c ~used p with
+          | Some e -> fail e
+          | None -> (
+              (* The job dir, with what accounting needs, before sbatch:
+                 a job Slurm takes is counted even if we die right after. *)
+              let jobdir = new_jobdir ~s in
+              Util.write_file ~perm:0o600 (jobdir ^ "/at_once") (string_of_int p.at_once ^ "\n");
+              Util.write_file ~perm:0o700 (jobdir ^ "/script") p.script;
+              let batch = jobdir ^ "/batch.sh" in
+              Util.write_file ~perm:0o700 batch (batch_script ~runner:c.runner ~jobdir p);
+              let host_out = jobdir ^ if p.at_once > 1 || List.exists (fun a -> String.length a > 8 && String.sub a 0 8 = "--array=") p.sbatch_args then "/slurm-%A_%a.out" else "/slurm-%j.out" in
+              let argv =
+                [ "sbatch"; "--parsable"; "--chdir=" ^ jobdir; "--output=" ^ host_out ] @ p.sbatch_args @ [ batch ]
+              in
+              match run ~tmp argv with
+              | 0, out, e -> (
+                  match job_base (String.trim out) with
+                  | Some id when id = String.trim out ->
+                      (try save_ledger ~s ({ id; name = p.job_name; at = Unix.gettimeofday () } :: ledger)
+                       with ex -> Printf.eprintf "ledger: %s\n%!" (Printexc.to_string ex));
+                      Util.write_file ~perm:0o600 (jobdir ^ "/job.id") (id ^ "\n");
+                      (* What Slurm actually gave it: more CPUs than asked
+                         (for its memory) can put the cage over. *)
+                      let over =
+                        match live ~s ~tmp with
+                        | Error _ -> None
+                        | Ok lv' ->
+                            let u = usage ~at_once lv' in
+                            let mine = Option.value ~default:p.cost (List.assoc_opt id u) in
+                            let others = total (List.remove_assoc id u) in
+                            if mine > p.cost && others + mine > c.max_cpus then Some (mine, others) else None
+                      in
+                      (match over with
+                       | Some (mine, others) ->
+                           ignore (run ~tmp [ "scancel"; id ]);
+                           fail (budget_msg c ~need:mine ~used:others)
+                       | None ->
+                           let out =
+                             if p.parsable then id ^ "\n"
+                             else if p.quiet then ""
+                             else Printf.sprintf "Submitted batch job %s\n" id
+                           in
+                           (0, out, e))
+                  | _ -> (1, "", "sbatch: corral could not read the job id: " ^ out ^ e))
+              | rc, out, e -> (rc, out, e))))
+  | Ok lv, (("squeue" | "sacct") as cmd) -> (
       match parse_args ~cmd r.args with
       | Error e -> fail e
       | Ok (_, _ :: _, _) -> fail (cmd ^ ": takes no operands")
       | Ok (opts, [], _) -> (
+          (* Cluster selectors are dropped: the cage's jobs are all here. *)
+          let opts = List.filter (fun (k, _) -> k <> "clusters" && k <> "allclusters") opts in
           let opts, asked = take_jobs opts in
-          let ours = ids_of ledger in
-          let wanted ids =
-            match asked with
-            | None -> ids
-            | Some a -> List.filter (fun i -> match job_base i with Some b -> List.mem b ids | None -> false) a
-          in
+          let bases = List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) in
+          let ours = if cmd = "sacct" then List.sort_uniq compare (bases @ history) else bases in
           let ids =
-            if cmd = "sacct" then Ok (wanted ours)
-            else Result.map (fun active -> wanted (List.filter (fun i -> List.mem i active) ours)) (active_ids ~tmp)
+            match asked with
+            | None -> ours
+            | Some a -> List.filter (fun i -> match job_base i with Some b -> List.mem b ours | None -> false) a
           in
           match ids with
-          | Error e -> fail (cmd ^ ": " ^ e)
-          | Ok [] -> (0, "", "")
-          | Ok ids -> run ~tmp ([ cmd ] @ opt_words opts @ [ "--jobs=" ^ String.concat "," ids ])))
-  | _ -> (
+          | [] -> (0, "", "")
+          | ids -> run ~tmp ([ cmd ] @ opt_words opts @ [ "--jobs=" ^ String.concat "," ids ])))
+  | Ok lv, _ -> (
       match parse_args ~cmd:"scancel" r.args with
       | Error e -> fail e
       | Ok (opts, ops, _) -> (
-          let ours = ids_of ledger in
+          let opts = List.filter (fun (k, _) -> k <> "clusters") opts in
+          (* Only live jobs can be cancelled, and only the cage's. *)
+          let ours = List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) in
           let named, opts = List.partition (fun (k, _) -> k = "name") opts in
           let by_name =
             List.concat_map
-              (fun (_, v) -> List.filter_map (fun e -> if Some e.name = v then Some e.id else None) ledger)
+              (fun (_, v) -> List.filter_map (fun e -> if Some e.name = v && List.mem e.id ours then Some e.id else None) ledger)
               named
           in
           let bad = List.filter (fun i -> match job_base i with Some b -> not (List.mem b ours) | None -> true) ops in
           match (bad, ops @ by_name) with
-          | b :: _, _ -> fail (Printf.sprintf "scancel: refused by corral: %s is not a job this cage submitted" b)
+          | b :: _, _ -> fail (Printf.sprintf "scancel: refused by corral: %s is not a live job this cage submitted" b)
           | [], [] -> if named <> [] then (0, "", "") else fail "scancel: error: No job identification provided"
           | [], ids -> run ~tmp ([ "scancel" ] @ opt_words opts @ ids)))
 
@@ -939,19 +1015,24 @@ field() { printf '%s %d\n%s\n' "$1" "${#2}" "$2"; }
 [ -n "${tmp:-}" ] && rm -f "$tmp"
 mv "$req" "$D/req/$id.req" || die "cannot post the request"
 rep="$D/rep/$id.rep"
-for _ in $(seq 600); do
+for _ in $(seq 1500); do
   [ -f "$rep" ] && break
   sleep 0.2
 done
 if [ ! -f "$rep" ]; then
   rm -f "$D/req/$id.req"
-  die "the Slurm broker did not answer in 2 minutes (is the cage's job still running? see $D/rep/.alive)"
+  die "the Slurm broker did not answer in 5 minutes (is the cage's job still running? see $D/rep/.alive); check squeue before submitting again"
 fi
-IFS=' ' read -r magic v rc ol el < "$rep"
-[ "$magic" = corral-slurm ] && [ "$v" = "$V" ] || die "bad reply"
-hl=$(head -1 "$rep" | wc -c)
-tail -c +$((hl + 1)) "$rep" | head -c "$ol"
-tail -c +$((hl + ol + 1)) "$rep" >&2
+# One open file for every read; every number checked before arithmetic.
+exec 3< "$rep" || die "cannot read the reply"
 rm -f "$rep"
-exit "$rc"
+IFS=' ' read -r magic v rc ol el <&3 || die "bad reply"
+[ "$magic" = corral-slurm ] && [ "$v" = "$V" ] || die "bad reply"
+for x in "$rc" "$ol" "$el"; do [[ $x =~ ^[0-9]{1,9}$ ]] || die "bad reply"; done
+hl=$(( ${#magic} + ${#v} + ${#rc} + ${#ol} + ${#el} + 5 ))
+f=/proc/self/fd/3
+[ "$(stat -L -c %s "$f")" = "$((hl + ol + el))" ] || die "bad reply"
+tail -c +$((hl + 1)) "$f" | head -c "$ol"
+tail -c +$((hl + ol + 1)) "$f" >&2
+exit "$((rc > 255 ? 1 : rc))"
 |}

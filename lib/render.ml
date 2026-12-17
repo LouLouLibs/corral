@@ -124,8 +124,8 @@ in this container, and with the user's terminal (rex).
           {|
 ## Slurm jobs
 
-`sbatch`, `squeue`, `scancel` and `sacct` work here (Snakemake's Slurm
-executor too). A broker outside the container checks each job and runs it
+`sbatch`, `squeue`, `scancel` and `sacct` work here (`srun` and
+`salloc` do not, so Snakemake's Slurm executor does not either). A broker outside the container checks each job and runs it
 **inside this container's image**, with the same mounts and network rules,
 on another node: write the job as if it ran here.
 

@@ -246,9 +246,9 @@ apptainer.slurm.submit = {
 },
 ```
 
-In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual,
-and Snakemake's Slurm executor too (give it `slurm_account` if you set no
-default: it cannot look one up from the cage):
+In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual.
+`srun` and `salloc` do not, so Snakemake's Slurm executor does not yet
+either (its jobs run their steps with `srun`):
 
 ```bash
 sbatch -c 4 --mem=8G -t 2:00:00 -o logs/%x-%j.out run.sh arg1
