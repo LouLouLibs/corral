@@ -629,14 +629,16 @@ let job_runner ?is_file (p : Policy.t) o =
   line "IMAGE=%s" (q o.image);
   line "J=\"$1\"; shift";
   line "T=\"${SLURM_JOB_ID:-$$}\"";
-  line "PROXY= TMPW= R= CHILD=";
+  line "PROXY= TMPW= R= CHILD= STARTING= TERMED=";
   line "cleanup() {";
   line "  [ -n \"$PROXY\" ] && kill \"$PROXY\" 2>/dev/null || true";
   line "  [ -n \"$TMPW\" ] && rm -rf \"$TMPW\" || true";
   line "  [ -n \"$R\" ] && rm -rf \"$R\" || true";
   line "}";
   line "trap cleanup EXIT";
-  line "trap 'if [ -n \"$CHILD\" ]; then kill -TERM \"$CHILD\" 2>/dev/null; else exit 143; fi' TERM INT";
+  (* Before the job's apptainer starts: just exit. While it starts: note
+     it, and pass it on once its pid is known. After: pass it on. *)
+  line "trap 'if [ -n \"$CHILD\" ]; then kill -TERM \"$CHILD\" 2>/dev/null; elif [ -n \"$STARTING\" ]; then TERMED=1; else exit 143; fi' TERM INT";
   (* Fresh dirs every attempt: the job can write in its run dir (it is
      /run/corral there), and a requeue after a crash that skipped the
      cleanup must not find, and follow, what it left. *)
@@ -662,6 +664,7 @@ let job_runner ?is_file (p : Policy.t) o =
   let flags =
     common_flags @ net @ [ "--hostname"; guest_hostname p; "--home"; home_dir o ^ ":" ^ home p ]
   in
+  line "STARTING=1";
   line "apptainer exec %s --no-eval \\" (words flags);
   line "    --workdir \"$TMPW\" \\";
   List.iter (fun bd -> line "    %s \\" (bind_flag bd)) (binds ?is_file ~for_job:true p o);
@@ -674,6 +677,7 @@ let job_runner ?is_file (p : Policy.t) o =
   (* In the background, so a TERM (scancel) is handled at once and
      passed on; wait again until it is really gone. *)
   line "CHILD=$!";
+  line "[ -n \"$TERMED\" ] && kill -TERM \"$CHILD\" 2>/dev/null";
   line "set +e";
   line "wait \"$CHILD\"; rc=$?";
   line "while kill -0 \"$CHILD\" 2>/dev/null; do wait \"$CHILD\"; rc=$?; done";

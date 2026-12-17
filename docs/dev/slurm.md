@@ -112,13 +112,24 @@ Each live job holds its most CPUs per task across its squeue records
 `--mem-per-cpu` under a MaxMemPerCPU) times its tasks at once (1, or the
 array's throttle, written to the job dir before sbatch runs). A new job
 is refused if its cost (cpus-per-task × ntasks × tasks at once) plus
-that sum is over `maxCpus`. After sbatch, the broker checks again with
-what Slurm gave the new job; if Slurm raised it over the budget, the job
-is cancelled and the agent told why. squeue failing refuses everything:
-the budget cannot be checked.
+that sum is over `maxCpus`. The job is submitted **held** (`--hold`):
+the broker then reads squeue again, with what Slurm gave the new job, and
+releases it (`scontrol release`) only if the cage's whole total is within
+the budget. Otherwise, or if anything is uncertain (squeue fails, the new
+job is not listed, a job's tasks-at-once file is missing), the job is
+cancelled before it ever ran, and the agent told why; if even the
+cancel fails, it stays held and counted. A job the agent itself asked to
+`--hold` is left held. A listing over 4 MiB, or a live job whose
+tasks-at-once file is missing, refuses everything: the budget is never
+guessed low.
 
-The ledger (`ledger.json`, the last 1000 submissions) is history only:
-sacct, dependencies and scancel `--name` use it.
+The ledger (`ledger.json`, the last 1000 submissions, at most 30 days
+old) is history only: sacct, dependencies and scancel `--name` use it.
+
+Job selectors (`-j`, scancel's operands, dependencies) are parsed
+strictly: `DIGITS[_DIGITS|_[LIST]][.STEP]`, commas only inside the
+brackets. Slurm's tools split a top-level comma into another job, so
+`123_4,999` would otherwise pass as job 123 and cancel 999.
 
 Real sbatch gets `--parsable --chdir=$J --output=$J/slurm-%j.out` (a
 host-only log for the runner: proxy start-up and apptainer errors), the
@@ -191,6 +202,13 @@ the job's proxy started (expanded by Apptainer, in the proxy's
 environment); a reused run dir on requeue; `--clusters`; `singleton`;
 stdin of the job; TERM while Apptainer ran in the foreground; the shim
 trusting the reply's numbers.
+
+The second pass (on the fixes) found: the comma in job selectors (above);
+a budget still checked after the job could start (now: submitted held);
+truncated or incomplete listings and a missing tasks-at-once file
+counted low (now: refused); history kept forever (now 30 days); a TERM
+during the job's apptainer start-up not passed on; octal in the shim's
+reply check.
 
 ## Tests
 

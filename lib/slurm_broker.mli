@@ -83,8 +83,10 @@ val parse_live : jobs_dir:string -> string -> (string * int * string) list
     whose batch script is a [batch.sh] in [jobs_dir]. (base id, CPUs per
     task, job dir). *)
 
-val usage : at_once:(string -> int) -> (string * int * string) list -> (string * int) list
-(** CPUs each live job holds at most at once. *)
+val usage :
+  at_once:(string -> int option) -> (string * int * string) list -> ((string * int) list, string) result
+(** CPUs each live job holds at most at once. An error when a job's
+    tasks-at-once is unknown: never guess low. *)
 
 val total : (string * int) list -> int
 

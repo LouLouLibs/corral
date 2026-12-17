@@ -499,6 +499,11 @@ let test_slurm () =
                     && B.job_base "123_[1-3]" = Some "123" && B.job_base "123.batch" = Some "123");
   check "job base junk" (B.job_base "abc" = None && B.job_base "123;rm" = None && B.job_base "" = None
                          && B.job_base "12 3" = None);
+  check "job base: top-level comma" (B.job_base "123_4,999" = None && B.job_base "123,999" = None
+                                     && B.job_base "123_[1-3],999" = None && B.job_base "123_[1-3]x" = None);
+  check "job base: lists and steps" (B.job_base "123_[1,3-5%2]" = Some "123" && B.job_base "123_4.batch" = Some "123"
+                                     && B.job_base "123.0" = Some "123" && B.job_base "123_" = None
+                                     && B.job_base "123_[]" = None && B.job_base "123." = None);
   (* option parsing *)
   (match B.parse_args ~cmd:"sbatch" [ "-c4"; "--mem=8G"; "-t"; "1:00:00"; "--parsable"; "run.sh"; "-x"; "y" ] with
    | Ok (o, [ "run.sh" ], [ "-x"; "y" ]) ->
@@ -586,8 +591,12 @@ let test_slurm () =
   in
   let lv = B.parse_live ~jobs_dir:jd sq in
   check "live: ours only" (List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) = [ "500"; "501" ]);
-  let u = B.usage ~at_once:(fun d -> if d = jd ^ "/b" then 2 else 1) lv in
-  check "usage: max cpus x at once" (List.assoc "500" u = 4 && List.assoc "501" u = 6 && B.total u = 10);
+  (match B.usage ~at_once:(fun d -> Some (if d = jd ^ "/b" then 2 else 1)) lv with
+   | Ok u -> check "usage: max cpus x at once" (List.assoc "500" u = 4 && List.assoc "501" u = 6 && B.total u = 10)
+   | Error e -> failwith e);
+  check "usage: unknown tasks at once refuses"
+    (Result.is_error (B.usage ~at_once:(fun d -> if d = jd ^ "/b" then None else Some 1) lv));
+  check "usage: zero refuses" (Result.is_error (B.usage ~at_once:(fun _ -> Some 0) lv));
   (match plan [ "-c"; "4"; "-n"; "2"; "job.sh" ] with
    | Ok p ->
        check "fits" (B.over_budget c ~used:2 p = None);
@@ -625,6 +634,7 @@ let test_slurm () =
   check "runner fresh dirs" (contains "R=$(mktemp -d" r && contains "TMPW=$(mktemp -d" r);
   check "runner no-eval" (contains "--no-eval" r);
   check "runner job env after proxy" (index_of "${!CORRAL_JOB_@}" r > index_of "corral-egress-proxy" r);
+  check "runner: TERM while starting is passed on" (contains "TERMED=1" r && contains "[ -n \"$TERMED\" ] && kill -TERM \"$CHILD\"" r);
   check "job-init relay" (contains "--relay-from" (Apptainer.job_init on));
   check "job-init unfenced no relay" (not (contains "--relay-from" (Apptainer.job_init unf)));
   let dsts = List.map (fun (b : Apptainer.bind) -> b.dst) (Apptainer.binds on o) in
