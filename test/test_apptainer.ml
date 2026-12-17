@@ -368,7 +368,9 @@ let test_panes () =
     run_capture ?stdin
       ~env:[| "CORRAL_BUS_DIR=" ^ bus; "CORRAL_PANES_DIR=" ^ Filename.concat dir "panes";
               "CORRAL_AGENT=" ^ who; "CORRAL_LABEL=" ^ label; "CORRAL_PANE=" ^ pane |]
-      (client :: args)
+      (* Through bash from PATH: the Nix build sandbox has no /bin/bash
+         for the script's #! line. *)
+      ("bash" :: client :: args)
   in
   ignore (as_ "a1" ~label:"main" ~pane:"block:1" ~stdin:"{}" [ "hook"; "claude"; "session-start" ]);
   ignore (as_ "a2" ~label:"rev" ~pane:"block:2" ~stdin:"{}" [ "hook"; "codex"; "session-start" ]);
