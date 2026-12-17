@@ -224,3 +224,50 @@ corral-pane inbox                                # your unread messages
   was started before `panes.enable` was set: restart it.
 
 How it works, and its limits: [docs/dev/panes.md](../dev/panes.md).
+
+## Slurm jobs from the cage
+
+Agents in a cage can start Slurm jobs of their own (a Snakemake pipeline,
+an array of runs), within limits you set. Each job runs **inside the cage's
+image**, with the same mounts, `$HOME` and network fence, on whatever node
+Slurm picks: it can do nothing the cage could not, except use the CPUs it
+was given.
+
+**Turn it on** in the host file, then restart the session:
+
+```nickel
+apptainer.slurm.submit = {
+  enable = true,
+  maxCpus = 10,            # CPUs held at once by the cage's running and queued jobs
+  arrayThrottle = 2,       # array tasks running at once (--array=...%2 is added)
+  maxTime = "24:00:00",    # the longest --time, and the default
+  # account = "",          # "" = slurm.account, else your default account
+  # partitions = [],       # allowed, first = default; [] = slurm.partition
+},
+```
+
+In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual,
+and Snakemake's Slurm executor too (give it `slurm_account` if you set no
+default: it cannot look one up from the cage):
+
+```bash
+sbatch -c 4 --mem=8G -t 2:00:00 -o logs/%x-%j.out run.sh arg1
+sbatch --array=0-99 --wrap "python step.py \$SLURM_ARRAY_TASK_ID"
+squeue                      # only this cage's jobs
+sacct -j 123 -o JobID,Elapsed,MaxRSS,TotalCPU
+scancel 123                 # only this cage's jobs
+```
+
+- **A job over the budget is refused,** with a message telling the agent to
+  ask you. So are other accounts or partitions, longer times, GPUs, QOS,
+  mail, node lists and `--exclusive`.
+- **Output files are the cage's paths,** opened inside the cage
+  (`--output`, else `slurm-%j.out` where sbatch ran).
+- **A broker on the cage's node** does the work; the cage's job starts it,
+  so it lives as long as the session, under `--submit` and `--attach-to`
+  alike. Its log is `<stateDir>/apptainer/slurm/broker.log`; each job's
+  files (the script, a host-side log of the runner) are under
+  `<stateDir>/apptainer/slurm/jobs/`.
+- The jobs outlive the cage: ending the session does not cancel them.
+
+How it works, and its limits: [docs/dev/slurm.md](../dev/slurm.md).

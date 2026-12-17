@@ -82,7 +82,8 @@ val sessions : state_dir:string -> (string option * string) list
 (** The sessions that have run (a [job.id]): the unnamed one first, then
     the named ones by name, each with its directory. *)
 
-val binds : ?is_file:(string -> bool) -> ?session:string -> Policy.t -> opts -> bind list
+val binds :
+  ?is_file:(string -> bool) -> ?session:string -> ?for_job:bool -> Policy.t -> opts -> bind list
 (** Every bind of the cage, in mount order (a read-only carve-out comes
     after the share it narrows). [work.hidden] entries are covered by an
     empty read-only dir, or by [/dev/null] where [is_file] says the host
@@ -124,12 +125,21 @@ val init_script : Policy.t -> string
     the in-cage egress relay, builds each agent's config dir in [$HOME],
     runs [startup.commands], marks the session ready, then sleeps. *)
 
-val job_script : ?is_file:(string -> bool) -> Policy.t -> opts -> string
+val job_script : ?is_file:(string -> bool) -> ?corral:string -> Policy.t -> opts -> string
 (** The Slurm job: [#SBATCH] header from [resources] and [opts], the
     host-side egress proxy, [apptainer instance run], then a wait that
     lasts as long as the instance (and stops it when the job ends). Runs
     unchanged under [srun --overlap] in an existing allocation, where the
-    header is ignored. *)
+    header is ignored.
+    [corral]: this program's path, for the Slurm broker the job starts
+    when [apptainer.slurm.submit] is on. *)
+
+val job_runner : ?is_file:(string -> bool) -> Policy.t -> opts -> string
+(** [$S/slurm/run-job.sh]: runs an agent's Slurm job in the cage's image
+    (docs/dev/slurm.md). *)
+
+val job_init : Policy.t -> string
+(** [/etc/corral/job-init.sh]: the job's side in the image. *)
 
 val shell_command : ?env:(string * string) list -> instance:string -> unit -> string list
 (** argv that opens a login shell in the running instance (run on the

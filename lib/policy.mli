@@ -158,6 +158,19 @@ type panes = {
 
 val no_panes : panes
 
+(** [apptainer.slurm.submit]: Slurm jobs from the cage
+    (docs/dev/slurm.md). *)
+type submit = {
+  sub_enable : bool;
+  sub_max_cpus : int;  (** CPUs held at once by the cage's jobs. *)
+  sub_array_throttle : int;
+  sub_account : string option;  (** None = [slurm.account]. *)
+  sub_partitions : string list;  (** [] = [slurm.partition]. *)
+  sub_max_time : string;
+}
+
+val no_submit : submit
+
 (** Site settings for the Apptainer backend ([corral apptainer]);
     the microVM launcher ignores them. Command-line flags override each
     of them; [site_env] is exported after the policy's [env], and
@@ -180,6 +193,7 @@ type apptainer = {
   build : image_build;
   store : image_store;
   panes : panes;
+  submit : submit;
 }
 
 val no_apptainer : apptainer

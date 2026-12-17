@@ -868,10 +868,54 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
                a.home_state_files)
            (Policy.agents p))
 
+(* A mount point under $S/run (cage-writable): whatever the cage left
+   there, a link included, becomes a real directory. *)
+let real_dir d =
+  (match Unix.lstat d with
+   | st when st.st_kind = Unix.S_DIR -> ()
+   | _ -> Unix.unlink d
+   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+  Util.mkdir_p ~perm:0o700 d
+
+let self_path () = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name
+
+(* Slurm from the cage (docs/dev/slurm.md): the shims and job-init.sh in
+   etc/, the broker's host-only dir, its limits, the job runner. *)
+let stage_slurm ~s (p : Policy.t) (o : Apptainer.opts) =
+  let u = p.apptainer.submit in
+  let max_time =
+    match Slurm_broker.parse_time u.sub_max_time with
+    | Some t when t > 0 -> t
+    | _ ->
+        Util.log_error "apptainer.slurm.submit.maxTime: %S is not a time (H:M:S or D-H:M:S)" u.sub_max_time;
+        exit 2
+  in
+  let etc_dir = s ^ "/etc" in
+  List.iter
+    (fun n -> Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ n) Slurm_broker.shim_script)
+    Slurm_broker.commands;
+  Util.write_file ~perm:0o644 (etc_dir ^ "/job-init.sh") (Apptainer.job_init p);
+  List.iter (fun d -> Util.mkdir_p ~perm:0o700 d) (Slurm_broker.host_dirs ~s);
+  List.iter real_dir ((s ^ "/run/slurm") :: Slurm_broker.mount_points ~s);
+  let runner = Slurm_broker.runner_file ~s in
+  Util.write_file ~perm:0o700 runner (Apptainer.job_runner ~is_file p o);
+  let c =
+    { Slurm_broker.max_cpus = u.sub_max_cpus;
+      array_throttle = u.sub_array_throttle;
+      account = (match u.sub_account with Some a -> Some a | None -> o.account);
+      partitions =
+        (match (u.sub_partitions, o.partition) with [], Some pt -> [ pt ] | ps, _ -> ps);
+      max_time;
+      runner }
+  in
+  Util.write_file ~perm:0o600 (Slurm_broker.config_file ~s)
+    (Yojson.Safe.pretty_to_string (Slurm_broker.config_to_json c))
+
 let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
   let s = Apptainer.session_dir o in
   stage_cage ~extra_env ~home:(Apptainer.home_dir o) ~backend:Render.Apptainer ~source ~s p;
-  Util.write_file ~perm:0o700 (s ^ "/job.sh") (Apptainer.job_script ~is_file p o);
+  if p.apptainer.submit.sub_enable then stage_slurm ~s p o;
+  Util.write_file ~perm:0o700 (s ^ "/job.sh") (Apptainer.job_script ~is_file ~corral:(self_path ()) p o);
   s ^ "/job.sh"
 
 let do_apptainer args =
@@ -1138,7 +1182,6 @@ let do_apptainer args =
      that finds the session's lock taken exits at once, so starting one
      per `shell` is harmless. *)
   let abs_policy = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
-  let self_path () = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name in
   let start_broker ~pane =
     let argv =
       [ self_path (); "apptainer"; "--policy"; abs_policy ]
@@ -1652,7 +1695,7 @@ let do_apptainer args =
   | `Print ->
       let home = Option.value ~default:"" (Sys.getenv_opt "HOME") in
       print_string
-        (Apptainer.job_script ~is_file (Apptainer.with_host_configs ~home p) (opts ()))
+        (Apptainer.job_script ~is_file ~corral:(self_path ()) (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
       check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
@@ -2146,6 +2189,11 @@ let dispatch_subcommand () =
                ~xdg_state_home:(xdg_state_home ()) ~state_base ())
       | "clean" -> do_clean (subcommand_args ())
       | "apptainer" -> do_apptainer (subcommand_args ()); exit 0
+      | "apptainer-slurm-broker" -> (
+          (* Started by a cage's job.sh (docs/dev/slurm.md); not for people. *)
+          match subcommand_args () with
+          | [ s ] when not (Filename.is_relative s) -> Slurm_broker.broker ~s; exit 0
+          | _ -> Util.log_error "apptainer-slurm-broker: expected the session dir"; exit 2)
       | "docker" -> do_docker (subcommand_args ()); exit 0
       | "help" | "h" -> print_help_and_exit ()
       | s ->
