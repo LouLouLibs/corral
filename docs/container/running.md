@@ -246,9 +246,8 @@ apptainer.slurm.submit = {
 },
 ```
 
-In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual.
-`srun` and `salloc` do not, so Snakemake's Slurm executor does not yet
-either (its jobs run their steps with `srun`):
+In the cage, `sbatch`, `squeue`, `scancel` and `sacct` then work as usual,
+and so does Snakemake's `slurm` executor:
 
 ```bash
 sbatch -c 4 --mem=8G -t 2:00:00 -o logs/%x-%j.out run.sh arg1
@@ -270,44 +269,22 @@ scancel 123                 # only this cage's jobs
   `<stateDir>/apptainer/slurm/jobs/`.
 - The jobs outlive the cage: ending the session does not cancel them.
 
-**Snakemake:** use the `cluster-generic` executor (the `slurm` executor's
-jobs run their steps with `srun`, which jobs from the cage lack). A profile,
-`profiles/corral-slurm/config.yaml`:
-
-```yaml
-executor: cluster-generic
-cluster-generic-submit-cmd: >-
-  mkdir -p logs/slurm/{rule} &&
-  sbatch --parsable --job-name=smk-{rule}
-  --cpus-per-task={threads} --mem={resources.mem_mb}M
-  --time={resources.runtime}
-  --output=logs/slurm/{rule}/%j.out
-cluster-generic-status-cmd: bash profiles/corral-slurm/status.sh
-cluster-generic-cancel-cmd: scancel
-jobs: 4                      # threads x jobs within maxCpus
-max-status-checks-per-second: 1
-latency-wait: 60
-default-resources:
-  mem_mb: 4000
-  runtime: 60                # minutes, at most maxTime
-```
-
-and `profiles/corral-slurm/status.sh`:
+**Snakemake:** its `slurm` executor works from the cage:
 
 ```bash
-#!/usr/bin/env bash
-st=$(sacct -j "$1" -X -n -P -o State 2>/dev/null | head -1)
-st=${st%% *}
-[ -z "$st" ] && st=$(squeue -j "$1" -h -o %T 2>/dev/null | head -1)
-case "$st" in
-  COMPLETED) echo success ;;
-  ""|PENDING|RUNNING|REQUEUED|REQUEUE_*|RESIZING|SUSPENDED|CONFIGURING|COMPLETING|STAGE_OUT|SIGNALING) echo running ;;
-  *) echo failed ;;
-esac
+snakemake --executor slurm --jobs 4 --latency-wait 60 \
+  --default-resources slurm_partition=msismall runtime=60 mem_mb=4000
 ```
 
-Then `snakemake --profile profiles/corral-slurm`. Each job runs that rule
-with `python -m snakemake` in the image, with no srun. The `mkdir` matters:
-the output file is opened in the cage, in a directory that must exist.
+- Each rule becomes a job that runs in the image; inside it, the executor's
+  `srun -n1 ... CMD` runs the step in place (corral's `srun` takes one task
+  on one node, no GPUs, and works only inside a job from the cage).
+- Leave `slurm_account` out (the account is forced; Snakemake warns it
+  cannot guess one, which is fine). `sinfo -o %P` answers with the allowed
+  partitions, so `slurm_partition` is optional.
+- `--latency-wait 60`: outputs written on another node take a few seconds
+  to show up over NFS.
+- Keep `--jobs` × threads within `maxCpus`: a job over the budget makes
+  sbatch fail, and Snakemake stops.
 
 How it works, and its limits: [docs/dev/slurm.md](../dev/slurm.md).

@@ -618,6 +618,33 @@ let test_slurm () =
   check "decode extra field" (Result.is_error (B.decode ("corral-slurm 1\n" ^ field "cmd" "squeue" ^ field "cwd" "/" ^ field "env" "x" ^ "end\n")));
   check "reply" (B.encode_reply ~rc:1 ~out:"ab" ~err:"c" = "corral-slurm 1 1 2 1\nabc");
   check "id of file" (B.id_of_file "12-34.req" = Some "12-34" && B.id_of_file "x.req" = None && B.id_of_file "12-34.json" = None);
+  (* srun, sinfo, sacctmgr: run for real *)
+  let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "slurm-shims-%d" (Unix.getpid ())) in
+  Util.mkdir_p dir;
+  List.iter (fun (n, s) -> Util.write_file ~perm:0o755 (Filename.concat dir n) s) (B.local_shims c);
+  let sh ?(env = [||]) ?stdin name args = run_capture ~env ?stdin ("bash" :: Filename.concat dir name :: args) in
+  let job = [| "CORRAL_IN_JOB=1"; "SLURM_JOB_ID=42" |] in
+  check "srun outside a job refuses" (fst (sh ~env:[| "CORRAL_IN_JOB=" |] "srun" [ "echo"; "x" ]) <> 0);
+  check "srun jobstep call runs in place"
+    (sh ~env:job "srun" [ "-n1"; "--cpu-bind=q"; "--cpus-per-task=4"; "--nodes=1"; "echo"; "ran"; "-n"; "2" ] = (0, "ran -n 2\n"));
+  check "srun sh -s"
+    (sh ~env:job ~stdin:"echo from-stdin\n" "srun" [ "-n"; "1"; "--cpu-bind=q"; "-c"; "2"; "sh"; "-s" ] = (0, "from-stdin\n"));
+  check "srun two tasks refused" (fst (sh ~env:job "srun" [ "-n2"; "echo"; "x" ]) <> 0);
+  check "srun two nodes refused" (fst (sh ~env:job "srun" [ "--nodes=2"; "echo"; "x" ]) <> 0);
+  check "srun gpus refused" (fst (sh ~env:job "srun" [ "-n1"; "--gpus=1"; "echo"; "x" ]) <> 0);
+  check "srun gpus=0 fine" (fst (sh ~env:job "srun" [ "-n1"; "--gpus=0"; "true" ]) = 0);
+  check "srun unknown option refused" (fst (sh ~env:job "srun" [ "--mpi=pmix"; "true" ]) <> 0);
+  check "sinfo -o %P" (sh "sinfo" [ "-o"; "%P" ] = (0, "PARTITION\nmsismall*\nmsilarge\n"));
+  check "sinfo other refused" (fst (sh "sinfo" [ "-N" ]) <> 0);
+  check "sacctmgr account"
+    (sh "sacctmgr" [ "-n"; "-s"; "list"; "user"; "me"; "format=account%256" ] = (0, "acct\n"));
+  check "sacctmgr other refused" (fst (sh "sacctmgr" [ "add"; "user"; "x" ]) <> 0);
+  let none = { c with B.partitions = []; account = None } in
+  List.iter (fun (n, s) -> Util.write_file ~perm:0o755 (Filename.concat dir n) s) (B.local_shims none);
+  check "sinfo no partitions" (sh "sinfo" [ "-o"; "%P" ] = (0, "PARTITION\n"));
+  check "sacctmgr no account" (sh "sacctmgr" [ "-n"; "-s"; "list"; "user"; "me"; "format=account%256" ] = (0, ""));
+  Util.rm_rf dir;
+  check "job-init marks the job" (contains "export CORRAL_IN_JOB=1" (Apptainer.job_init (policy ())));
   (* scripts *)
   bash_n "shim" B.shim_script;
   let on = { (policy ()) with apptainer = { (policy ()).apptainer with submit = { Policy.no_submit with sub_enable = true } } } in

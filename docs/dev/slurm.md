@@ -175,18 +175,36 @@ with it. `scancel` takes only live jobs of the cage (`123`, `123_4`,
 `123_[1-3]`), or `--name`, matched against the ledger. The cage's own
 job is never one of them.
 
+## Snakemake's slurm executor
+
+Tested with snakemake 9.22, executor-plugin-slurm 2.7.1, slurm-jobstep
+0.6.1 (the munishome image). What it runs, and what answers:
+
+| it runs | in the cage |
+|---|---|
+| `sbatch --parsable --job-name UUID --output LOG --export=ALL --comment C -p P -t T --mem M --wrap=...` (or `/dev/stdin`) | the broker (comment up to 1000 characters) |
+| `sacct -X --parsable2 --clusters all ... --name UUID` | the broker (`--clusters` dropped) |
+| `scancel IDS --clusters=all` | the broker |
+| `sinfo -o %P` (no `slurm_partition`) | a local stand-in: the allowed partitions, the first marked `*` |
+| `sacctmgr -n -s list user U format=account%256` (with `slurm_account`) | a local stand-in: the forced account |
+| `sacct -nu U -o Account%256 \| tail -1` (no shell) | refused; Snakemake warns and goes on without `-A` |
+| `scontrol show config` | absent; Snakemake handles it |
+| in the job: `srun -n1 --cpu-bind=q --cpus-per-task=N [--gpus=G] --nodes=1 CMD` (or `sh -s`) | `/etc/corral/bin/srun` |
+
+corral's `srun` runs only where `CORRAL_IN_JOB=1` (set by job-init.sh)
+and `SLURM_JOB_ID` are set: it checks one task, one node, no GPUs, drops
+the CPU binding and count (the job's cgroup holds its CPUs), refuses any
+other option, and execs the command. Setting `CORRAL_IN_JOB=1` by hand in
+the cage only makes srun run a command in place, which the cage can do
+anyway. Live (2026-12-17): a two-rule workflow from the test cage ran
+both jobs in the image on other nodes, 3 of 3 steps; without
+`--latency-wait`, one output was "missing" for 5 s over NFS.
+
 ## Not yet
 
 - GPUs (`--gres`), and memory caps (`--mem` is free).
-- `srun` and `salloc` from the cage.
-- Snakemake's `slurm` executor (v2.8): its jobs run each step with `srun
-  -n1 --cpu-bind=q --cpus-per-task=N` (slurm-jobstep, no switch to turn it
-  off), which the job's image does not have; it also calls `sinfo` without
-  `slurm_partition` and `sacctmgr` with `slurm_account`. Its sbatch, sacct
-  (`--clusters all`, dropped) and scancel calls pass. The
-  `cluster-generic` executor works today (profile in
-  docs/container/running.md). A later option: an `srun` shim inside jobs
-  that runs one task on one node in place and refuses anything else.
+- `salloc` and `srun` outside a job (multi-task or multi-node steps).
+- GPU steps in Snakemake's executor (`--gpus=N` to srun is refused).
 - `sacctmgr`, `sinfo`.
 - Two sessions of one project each have their own budget.
 

@@ -736,6 +736,8 @@ else
 fi
 if [ -n "${CORRAL_JOB_IN:-}" ]; then exec < "$(expand "$CORRAL_JOB_IN")" || exit 1; else exec < /dev/null; fi
 unset CORRAL_JOB_CWD CORRAL_JOB_OUT CORRAL_JOB_ERR CORRAL_JOB_IN CORRAL_JOB_APPEND
+# srun (/etc/corral/bin/srun) runs a step in place only inside such a job.
+export CORRAL_IN_JOB=1
 # Explicit stdin: a background job in a script gets /dev/null otherwise.
 /run/corral/job/script "$@" <&0 &
 child=$!

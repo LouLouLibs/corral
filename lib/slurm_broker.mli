@@ -133,3 +133,11 @@ val broker : s:string -> unit
 
 val shim_script : string
 (** /etc/corral/bin/{sbatch,squeue,scancel,sacct}. *)
+
+val srun_script : string
+(** /etc/corral/bin/srun: in a job from the cage, one task on one node,
+    run in place (Snakemake's slurm-jobstep); elsewhere it refuses. *)
+
+val local_shims : config -> (string * string) list
+(** srun, sinfo (the allowed partitions, for [sinfo -o %P]) and sacctmgr
+    (the forced account): answered in the cage, never reaching Slurm. *)
