@@ -82,6 +82,9 @@ squeue                                               # only this cage's jobs
 scancel ID
 ```
 
+Snakemake: `snakemake --executor slurm --latency-wait 60 --default-resources
+slurm_partition=P runtime=MIN mem_mb=MB` works (no `slurm_account`).
+
 A refusal starting `sbatch: refused by corral` means over the CPU budget:
 ask the user, do not split jobs to fit. Other refusals name the option
 (GPUs, QOS, mail, node lists, other accounts or partitions, longer times).

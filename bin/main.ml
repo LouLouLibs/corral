@@ -909,7 +909,11 @@ let stage_slurm ~s (p : Policy.t) (o : Apptainer.opts) =
       runner }
   in
   Util.write_file ~perm:0o600 (Slurm_broker.config_file ~s)
-    (Yojson.Safe.pretty_to_string (Slurm_broker.config_to_json c))
+    (Yojson.Safe.pretty_to_string (Slurm_broker.config_to_json c));
+  (* srun, sinfo, sacctmgr: answered in the cage (Snakemake's slurm executor). *)
+  List.iter
+    (fun (n, script) -> Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ n) script)
+    (Slurm_broker.local_shims c)
 
 let stage_apptainer ?(extra_env = []) ~source (p : Policy.t) (o : Apptainer.opts) =
   let s = Apptainer.session_dir o in

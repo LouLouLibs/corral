@@ -124,9 +124,11 @@ in this container, and with the user's terminal (rex).
           {|
 ## Slurm jobs
 
-`sbatch`, `squeue`, `scancel` and `sacct` work here (`srun` and
-`salloc` do not, so for Snakemake use the `cluster-generic` executor with
-`sbatch --parsable`, not the `slurm` one). A broker outside the container checks each job and runs it
+`sbatch`, `squeue`, `scancel` and `sacct` work here, and Snakemake's
+`slurm` executor (`snakemake --executor slurm --latency-wait 60
+--default-resources slurm_partition=... runtime=... mem_mb=...`; leave
+`slurm_account` out). `srun` runs a single step only inside a job; there
+is no `salloc`. A broker outside the container checks each job and runs it
 **inside this container's image**, with the same mounts and network rules,
 on another node: write the job as if it ran here.
 
