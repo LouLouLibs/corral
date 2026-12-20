@@ -167,6 +167,18 @@ type submit = {
   sub_account : string option;  (** None = [slurm.account]. *)
   sub_partitions : string list;  (** [] = [slurm.partition]. *)
   sub_max_time : string;
+  sub_max_jobs : int;  (** 0 = no limit, as for every count and size below. *)
+  sub_max_array_tasks : int;
+  sub_max_submits_per_hour : int;
+  sub_max_mem : string;  (** "" = no limit, as for every size. *)
+  sub_max_mem_per_job : string;
+  sub_default_mem : string;
+  sub_max_cpu_hours : float;
+  sub_cpu_hours_window : string;
+  sub_ask_cpus : int;
+  sub_ask_tasks : int;
+  sub_ask_cpu_hours : float;
+  sub_ask_mem : string;
 }
 
 val no_submit : submit

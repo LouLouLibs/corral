@@ -522,7 +522,7 @@ let test_slurm () =
   (* plans *)
   let c =
     { B.max_cpus = 10; array_throttle = 2; account = Some "acct"; partitions = [ "msismall"; "msilarge" ];
-      max_time = 86400; runner = "/state/s/slurm/run-job.sh" }
+      max_time = 86400; runner = "/state/s/slurm/run-job.sh"; guard = B.no_guard }
   in
   let plan ?(script = Some "#!/bin/bash\necho hi\n") args = B.plan c ~known:[ "100" ] ~cwd:"/work/sub" ~args ~script in
   (match plan [ "job.sh" ] with
@@ -1068,8 +1068,137 @@ let test_image_store () =
     (bare |> member "built" = `Null && bare |> member "source" |> member "flake" = `Null);
   check "summary line" (contains id (Image_store.summary m) && contains "feedbeef" (Image_store.summary m))
 
+(* Guardrails on jobs from the cage: hard limits refuse, soft ones ask. *)
+let test_slurm_guard () =
+  let module B = Slurm_broker in
+  check "mem 4G" (B.mem_mb "4G" = Some 4096);
+  check "mem 4000" (B.mem_mb "4000" = Some 4000);
+  check "mem 1K" (B.mem_mb "1K" = Some 1);
+  check "mem bad" (B.mem_mb "4X" = None && B.mem_mb "" = None);
+  check "show mem" (B.show_mem 4096 = "4G" && B.show_mem 1536 = "1.5G" && B.show_mem 500 = "500M");
+  let g =
+    { B.no_guard with max_jobs = Some 3; max_array_tasks = Some 100; max_submits_per_hour = Some 5;
+      max_mem_mb = Some (64 * 1024); max_mem_job_mb = Some (16 * 1024); default_mem = Some "2G";
+      max_cpu_hours = Some 100.; ask_cpus = Some 4; ask_tasks = Some 10 }
+  in
+  let c =
+    { B.max_cpus = 16; array_throttle = 2; account = None; partitions = []; max_time = 86400;
+      runner = "/r.sh"; guard = g }
+  in
+  let plan args =
+    match B.plan c ~known:[] ~cwd:"/work" ~args ~script:(Some "#!/bin/bash\ntrue\n") with
+    | Ok p -> p
+    | Error e -> failwith e
+  in
+  let idle = { B.h_jobs = 0; h_mem_mb = 0; h_submits_hour = 0; h_cpu_hours = 0. } in
+  let ok label ?(h = idle) ?(paused = false) p = check label (B.guard_refusal c ~paused h p = None) in
+  let no label ?(h = idle) ?(paused = false) needle p =
+    match B.guard_refusal c ~paused h p with
+    | Some m -> check (label ^ ": " ^ m) (contains needle m)
+    | None -> failwith (label ^ ": not refused")
+  in
+  let small = plan [ "-t"; "1:00:00"; "job.sh" ] in
+  check "default mem applied" (small.mem_mb = Some 2048 && List.mem "--mem=2G" small.sbatch_args);
+  check "cpu hours" (small.cpu_hours = 1.);
+  ok "small job" small;
+  no "paused" ~paused:true "paused" small;
+  no "too many jobs" ~h:{ idle with h_jobs = 3 } "live jobs" small;
+  ok "under job cap" ~h:{ idle with h_jobs = 2 } small;
+  no "rate" ~h:{ idle with h_submits_hour = 5 } "last hour" small;
+  no "cpu hours" ~h:{ idle with h_cpu_hours = 99.5 } "CPU-hours" small;
+  let big_array = plan [ "--array=0-199"; "-t"; "0:10:00"; "job.sh" ] in
+  check "array tasks counted" (big_array.tasks = 200 && big_array.at_once = 2);
+  no "array cap" "200 tasks" big_array;
+  let fat = plan [ "--mem=32G"; "-t"; "1:00:00"; "job.sh" ] in
+  no "mem per job" "limit per job is 16G" fat;
+  let per_cpu = plan [ "--mem-per-cpu=4G"; "-c"; "2"; "-t"; "1:00:00"; "job.sh" ] in
+  check "mem per cpu x cpus" (per_cpu.mem_mb = Some 8192);
+  no "mem total" ~h:{ idle with h_mem_mb = 60 * 1024 } "already hold" per_cpu;
+  let arr_mem = plan [ "--array=0-9"; "--mem=8G"; "-t"; "1:00:00"; "job.sh" ] in
+  no "mem total counts tasks at once" ~h:{ idle with h_mem_mb = 50 * 1024 } "holds 16G" arr_mem;
+  let long = plan [ "-c"; "4"; "job.sh" ] in
+  check "worst case: whole default time" (long.cpu_hours = 96.);
+  ok "within cpu hours" long;
+  (* Memory capped and no default: the job must ask. *)
+  let c' = { c with guard = { g with default_mem = None } } in
+  (match B.plan c' ~known:[] ~cwd:"/work" ~args:[ "job.sh" ] ~script:(Some "#!/bin/sh\n") with
+   | Ok p -> check "must ask for memory" (B.guard_refusal c' ~paused:false idle p <> None)
+   | Error e -> failwith e);
+  (* soft limits *)
+  check "no ask for small" (B.ask_reasons c small = []);
+  check "ask for cpus" (B.ask_reasons c (plan [ "-c"; "6"; "-t"; "1:00:00"; "job.sh" ]) <> []);
+  check "ask for tasks"
+    (match B.ask_reasons c (plan [ "--array=0-49"; "-t"; "0:10:00"; "job.sh" ]) with
+     | [ r ] -> contains "50 array tasks" r
+     | _ -> false);
+  check "no guard: nothing" (B.guard_refusal { c with guard = B.no_guard } ~paused:false
+                               { idle with h_jobs = 999; h_submits_hour = 999 } long = None);
+  (* config round trip, and an older config without guard *)
+  (match B.config_of_json (B.config_to_json c) with
+   | Ok c2 -> check "guard round trip" (c2.guard = g)
+   | Error e -> failwith e);
+  (match B.config_of_json (`Assoc [ "maxCpus", `Int 4; "arrayThrottle", `Int 2; "account", `Null;
+                                    "partitions", `List []; "maxTime", `Int 60; "runner", `String "/r" ]) with
+   | Ok c3 -> check "old config: no guard" (c3.guard = B.no_guard)
+   | Error e -> failwith e);
+  (* CPU-hours: live = reserve, finished = sacct, unknown = reserve, old = out *)
+  check "cputime parse"
+    (List.sort compare (B.parse_cputime "10|3600\n11_1|1800\n11_2|1800\njunk\n") = [ ("10", 3600); ("11", 3600) ]);
+  let e id at cpuh = { B.id; name = "x"; at; cpuh } in
+  let now = 100000. in
+  let charged =
+    B.cpu_hours_charged ~sacct:(fun _ -> [ ("10", 7200) ]) ~now ~window:86400 ~live_bases:[ "12" ]
+      [ e "10" (now -. 10.) 50.; e "11" (now -. 10.) 3.; e "12" (now -. 10.) 20.; e "13" (now -. 90000.) 99. ]
+  in
+  check (Printf.sprintf "cpu hours charged %.1f" charged) (charged = 2. +. 3. +. 20.);
+  (* project sessions *)
+  let root = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "corral-proj-%d" (Unix.getpid ())) in
+  Util.mkdir_p (root ^ "/sessions/b");
+  Util.mkdir_p (root ^ "/sessions/a");
+  check "sessions from root" (B.project_sessions ~s:root = [ root; root ^ "/sessions/a"; root ^ "/sessions/b" ]);
+  check "sessions from a named one" (B.project_sessions ~s:(root ^ "/sessions/b") = B.project_sessions ~s:root);
+  (* the host view's squeue parse, with approval state from the job dir *)
+  let jd = root ^ "/sessions/a/slurm/jobs/7-1" in
+  Util.mkdir_p jd;
+  Util.write_file (jd ^ "/at_once") "2\n";
+  Util.write_file (jd ^ "/mem") "4096\n";
+  Util.write_file (jd ^ "/approval") "pending\n50 array tasks (ask above 10)\n";
+  let rows =
+    B.parse_status_lines ~sessions:(B.project_sessions ~s:root)
+      (Printf.sprintf "900|3|PENDING|JobHeldUser|0:00|%s/batch.sh\n901|1|RUNNING|None|1:00|/elsewhere/batch.sh\n" jd)
+  in
+  (match rows with
+   | [ r ] ->
+       check "status row" (r.B.j_id = "900" && r.j_session = "a" && r.j_cpus = 6 && r.j_mem_mb = 4096);
+       check "status approval" (r.j_pending_approval = Some "50 array tasks (ask above 10)")
+   | _ -> failwith "status rows");
+  ignore (Sys.command ("rm -rf " ^ Filename.quote root));
+  (* corral ls: the Slurm view renders, the plain lines too *)
+  let st =
+    { B.st_config = Some c; st_paused = true; st_jobs = rows; st_used_cpus = 6;
+      st_held = { idle with h_jobs = 1; h_mem_mb = 4096 }; st_refusals = [ "12:00:00 -> 1 sbatch: refused by corral: x" ] }
+  in
+  let cage =
+    { Cage.backend = Cage.Apptainer; dir = "/s"; project = "/p/myproject"; session = None; instance = "i";
+      runtime = []; job_id = Some "1"; node = None }
+  in
+  let row = List.hd (Ls_tui.rows_of ~vms:[] ~cages:[ (cage, { Cage.state = "RUNNING"; time_left = "-"; elapsed = "-"; cpus = "2"; mem = "4G" }) ]) in
+  let v =
+    { Ls_tui.rows = [ row ]; cursor = 0; show_all = false; message = ""; updated = "12:00:00"; next_in = 5;
+      mode = Ls_tui.Slurm { sv_row = row; sv_dir = "/s"; sv_status = st; sv_cursor = 0; sv_confirm = Some (Ls_tui.Deny "900") } }
+  in
+  let screen = Ls_tui.render ~width:160 ~height:40 v in
+  check "view: paused" (contains "PAUSED" screen);
+  check "view: budget" (contains "CPUs 6/16" screen && contains "jobs 1/3" screen);
+  check "view: waiting job" (contains "WAITING: 50 array tasks" screen);
+  check "view: confirm deny" (contains "Cancel job 900?" screen);
+  check "view: refusals" (contains "Last refusals" screen);
+  let plain = String.concat "\n" (Ls_tui.slurm_lines ~width:200 st) in
+  check "plain: paused + job" (contains "PAUSED" plain && contains "900" plain)
+
 let cases =
   [ "image-manifest", test_image_manifest;
+    "slurm-guard", test_slurm_guard;
     "session", test_session;
     "sessions-listing", test_sessions_listing;
  "binds-order", test_binds_order;

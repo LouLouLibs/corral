@@ -148,7 +148,79 @@ let row_line st cols r =
            else paint st cell)
          cols)
 
-type mode = List | Confirm of row
+(* --- the Slurm view: jobs from a cage, its budget, approvals ---------- *)
+
+module B = Slurm_broker
+
+type slurm_confirm = Deny of string | Cancel_all
+
+type slurm_view = {
+  sv_row : row;
+  sv_dir : string;  (* the session dir *)
+  sv_status : B.status;
+  sv_cursor : int;
+  sv_confirm : slurm_confirm option;
+}
+
+let opt_i = function Some n -> string_of_int n | None -> "-"
+
+(* "6/32": used of the limit, or just used. *)
+let of_ used lim = match lim with Some l -> Printf.sprintf "%s/%s" used l | None -> used
+
+let budget_lines (st : B.status) =
+  let h = st.st_held in
+  match st.st_config with
+  | None -> [ "no Slurm config for this session (apptainer.slurm.submit.enable is off?)" ]
+  | Some c ->
+      let g = c.guard in
+      let asks =
+        List.filter_map Fun.id
+          [ Option.map (Printf.sprintf "%d CPUs") g.ask_cpus;
+            Option.map (Printf.sprintf "%d tasks") g.ask_tasks;
+            Option.map (Printf.sprintf "%.0f CPU-h") g.ask_cpu_hours;
+            Option.map B.show_mem g.ask_mem_mb ]
+      in
+      [ Printf.sprintf "CPUs %s   mem %s   jobs %s   submits/h %s   CPU-h %s per %s"
+          (of_ (string_of_int st.st_used_cpus) (Some (string_of_int c.max_cpus)))
+          (of_ (B.show_mem h.h_mem_mb) (Option.map B.show_mem g.max_mem_mb))
+          (of_ (string_of_int h.h_jobs) (Option.map string_of_int g.max_jobs))
+          (of_ (string_of_int h.h_submits_hour) (Option.map string_of_int g.max_submits_per_hour))
+          (of_ (Printf.sprintf "%.1f" h.h_cpu_hours) (Option.map (Printf.sprintf "%.0f") g.max_cpu_hours))
+          (B.show_time g.cpu_hours_window);
+        Printf.sprintf "per job: time %s   mem %s   array tasks %s (%d at once)   ask above: %s"
+          (B.show_time c.max_time)
+          (match g.max_mem_job_mb with Some m -> B.show_mem m | None -> "-")
+          (opt_i g.max_array_tasks) c.array_throttle
+          (if asks = [] then "never" else String.concat ", " asks) ]
+
+let job_columns : (string * int * (B.job_row -> string)) list =
+  [ ("JOB", 10, fun j -> j.B.j_id);
+    ("SESSION", 12, fun j -> j.B.j_session);
+    ("NAME", 20, fun j -> j.B.j_name);
+    ("STATE", 18, fun j -> j.B.j_state);
+    ("REASON", 16, fun j -> j.B.j_reason);
+    ("CPUS", 5, fun j -> string_of_int j.B.j_cpus);
+    ("MEM", 7, fun j -> if j.B.j_mem_mb = 0 then "-" else B.show_mem j.B.j_mem_mb);
+    ("RUN", 4, fun j -> string_of_int j.B.j_running);
+    ("ELAPSED", 11, fun j -> j.B.j_elapsed);
+    ("APPROVAL", 60, fun j -> match j.B.j_pending_approval with Some w -> "WAITING: " ^ w | None -> "") ]
+
+let job_cell w f j = fit (w + pad) (fit w (f j))
+
+(* Plain lines (`corral apptainer slurm status`). *)
+let slurm_lines ~width (st : B.status) =
+  let hdr = String.concat "" (List.map (fun (h, w, _) -> fit (w + pad) h) job_columns) in
+  [ (if st.st_paused then "PAUSED: sbatch from this session is refused (resume to allow)" else "") ]
+  @ budget_lines st @ [ "" ]
+  @ (if st.st_jobs = [] then [ "no live jobs" ]
+     else
+       fit width hdr
+       :: List.map
+            (fun j -> fit width (String.concat "" (List.map (fun (_, w, f) -> job_cell w f j) job_columns)))
+            st.st_jobs)
+  @ if st.st_refusals = [] then [] else "" :: "last refusals:" :: List.map (fun l -> "  " ^ l) st.st_refusals
+
+type mode = List | Confirm of row | Slurm of slurm_view
 
 type view = {
   rows : row list;
@@ -174,7 +246,65 @@ let stop_command r =
   | Vm id -> Some [ "corral"; "down"; id ]
   | Cage_session c -> Cage.stop_argv c
 
+let render_slurm ~width ~height (sv : slurm_view) message =
+  let b = Buffer.create 8192 in
+  let add s = Buffer.add_string b s; Buffer.add_string b "\027[K\r\n" in
+  let st = sv.sv_status in
+  add "";
+  add
+    (paint title_st ("  \xe2\x97\x86 slurm \xc2\xb7 " ^ describe sv.sv_row)
+    ^ (if st.st_paused then "   " ^ paint danger_st "PAUSED" else "")
+    ^ paint dim_st "   budget shared by the project's sessions");
+  add "";
+  List.iter (fun l -> add (paint count_st ("  " ^ l))) (budget_lines st);
+  add "";
+  let room = max 1 (height - 16) in
+  if st.st_jobs = [] then add (paint dim_st "  No live jobs from this project's cages.")
+  else begin
+    add
+      (paint header_st
+         (String.make margin ' ' ^ fit (width - margin) (String.concat "" (List.map (fun (h, w, _) -> fit (w + pad) h) job_columns))));
+    let first = if sv.sv_cursor >= room then sv.sv_cursor - room + 1 else 0 in
+    List.iteri
+      (fun i j ->
+        if i >= first && i < first + room then
+          let base =
+            if i = sv.sv_cursor then selected_st
+            else if j.B.j_pending_approval <> None then warn_st
+            else if i mod 2 = 0 then even_st
+            else odd_st
+          in
+          add
+            (paint base
+               (String.make margin ' '
+               ^ fit (width - margin) (String.concat "" (List.map (fun (_, w, f) -> job_cell w f j) job_columns)))))
+      st.st_jobs
+  end;
+  if st.st_refusals <> [] then begin
+    add "";
+    add (paint dim_st "  Last refusals");
+    List.iter (fun l -> add (paint dim_st ("    " ^ fit (width - 4) l))) st.st_refusals
+  end;
+  add "";
+  (match sv.sv_confirm with
+   | Some (Deny id) ->
+       add (paint danger_st (Printf.sprintf "  Cancel job %s? This runs: scancel %s" id id));
+       add ("  " ^ paint key_st "y" ^ paint dim_st " cancel it   any other key: keep")
+   | Some Cancel_all ->
+       add (paint danger_st "  Cancel every live job of this session (scancel)?");
+       add ("  " ^ paint key_st "y" ^ paint dim_st " cancel them all   any other key: keep")
+   | None -> add (if message <> "" then paint warn_st ("  " ^ message) else ""));
+  let key k label = paint key_st k ^ paint dim_st (" " ^ label ^ "  ") in
+  add
+    ("  " ^ key "j/k" "navigate" ^ key "a" "approve" ^ key "n" "cancel job"
+    ^ key "p" (if st.st_paused then "resume submissions" else "pause submissions")
+    ^ key "X" "cancel all" ^ key "r" "refresh" ^ key "q" "back");
+  Buffer.contents b
+
 let render ~width ~height v =
+  match v.mode with
+  | Slurm sv -> render_slurm ~width ~height sv v.message
+  | List | Confirm _ ->
   let b = Buffer.create 8192 in
   let add s = Buffer.add_string b s; Buffer.add_string b "\027[K\r\n" in
   let rows = visible v in
@@ -226,14 +356,14 @@ let render ~width ~height v =
             (Printf.sprintf "  Stop %s? This runs: %s" (describe r)
                (match stop_command r with Some a -> String.concat " " a | None -> "-")));
        add ("  " ^ paint key_st "y" ^ paint dim_st " stop   any other key: keep")
-   | List -> add (if v.message <> "" then paint warn_st ("  " ^ v.message) else ""));
+   | List | Slurm _ -> add (if v.message <> "" then paint warn_st ("  " ^ v.message) else ""));
   let key k label = paint key_st k ^ paint dim_st (" " ^ label ^ "  ") in
   add
     (paint dim_st (Printf.sprintf "  Updated %s  \xc2\xb7  next in %ds  \xc2\xb7  " v.updated v.next_in)
     ^ key "j/k" "navigate" ^ key "r" "refresh" ^ key "a" (if v.show_all then "hide ended" else "show ended"));
   add
     ("  " ^ key "enter" "shell in the cage" ^ key "d" "host shell in its project dir" ^ key "l" "log"
-   ^ key "x" "stop" ^ key "q" "quit");
+   ^ key "b" "slurm jobs & budget" ^ key "x" "stop" ^ key "q" "quit");
   Buffer.contents b
 
 (* Plain-table header (no colour), as wide as [columns]. *)
@@ -318,9 +448,21 @@ let run ~self ~load =
   in
   let refresh () =
     v := { !v with rows = load (); updated = now () };
+    (match !v.mode with
+     | Slurm sv ->
+         let st = B.status ~s:sv.sv_dir in
+         let n = List.length st.st_jobs in
+         v := { !v with mode = Slurm { sv with sv_status = st; sv_cursor = max 0 (min sv.sv_cursor (n - 1)) } }
+     | _ -> ());
     last := Unix.gettimeofday ();
     clamp ()
   in
+  let slurm_do sv what f =
+    let msg = match f () with Ok m -> m | Error e -> what ^ ": " ^ e in
+    v := { !v with mode = Slurm { sv with sv_confirm = None }; message = msg };
+    refresh ()
+  in
+  let selected_job sv = List.nth_opt sv.sv_status.st_jobs sv.sv_cursor in
   let selected () = List.nth_opt (visible !v) !v.cursor in
   let draw () =
     let width, height = term_size () in
@@ -363,6 +505,57 @@ let run ~self ~load =
           List.iter
             (fun k ->
               match !v.mode, k with
+              | Slurm ({ sv_confirm = Some c; _ } as sv), Char ('y' | 'Y') -> (
+                  match c with
+                  | Deny id ->
+                      slurm_do sv ("cancel " ^ id) (fun () ->
+                          Result.map (fun () -> "job " ^ id ^ " cancelled") (B.deny ~s:sv.sv_dir id))
+                  | Cancel_all ->
+                      slurm_do sv "cancel all" (fun () ->
+                          Result.map
+                            (fun ids -> if ids = [] then "nothing to cancel" else "cancelled " ^ String.concat " " ids)
+                            (B.cancel_all ~s:sv.sv_dir)))
+              | Slurm ({ sv_confirm = Some _; _ } as sv), _ ->
+                  v := { !v with mode = Slurm { sv with sv_confirm = None }; message = "kept" }
+              | Slurm _, (Char 'q' | Char 'b') -> v := { !v with mode = List; message = "" }
+              | Slurm _, Char '\003' -> quit := true
+              | Slurm sv, (Down | Char 'j') ->
+                  let n = List.length sv.sv_status.st_jobs in
+                  v := { !v with mode = Slurm { sv with sv_cursor = max 0 (min (sv.sv_cursor + 1) (n - 1)) }; message = "" }
+              | Slurm sv, (Up | Char 'k') ->
+                  v := { !v with mode = Slurm { sv with sv_cursor = max 0 (sv.sv_cursor - 1) }; message = "" }
+              | Slurm _, Char 'r' -> refresh ()
+              | Slurm sv, Char 'a' -> (
+                  match selected_job sv with
+                  | Some { B.j_id; j_pending_approval = Some _; _ } ->
+                      slurm_do sv ("approve " ^ j_id) (fun () ->
+                          Result.map (fun () -> "job " ^ j_id ^ " approved and released") (B.approve ~s:sv.sv_dir j_id))
+                  | Some j -> v := { !v with message = "job " ^ j.B.j_id ^ " is not waiting for approval" }
+                  | None -> ())
+              | Slurm sv, Char 'n' -> (
+                  match selected_job sv with
+                  | Some j -> v := { !v with mode = Slurm { sv with sv_confirm = Some (Deny j.B.j_id) } }
+                  | None -> ())
+              | Slurm sv, Char 'X' -> v := { !v with mode = Slurm { sv with sv_confirm = Some Cancel_all } }
+              | Slurm sv, Char 'p' ->
+                  let on = not sv.sv_status.st_paused in
+                  slurm_do sv "pause" (fun () ->
+                      B.set_paused ~s:sv.sv_dir on;
+                      Ok (if on then "submissions from this session paused" else "submissions resumed"))
+              | Slurm _, _ -> ()
+              | List, Char 'b' -> (
+                  match selected () with
+                  | Some ({ target = Cage_session ({ backend = Cage.Apptainer; _ } as c); _ } as r)
+                    when Sys.file_exists (B.config_file ~s:c.dir) ->
+                      v :=
+                        { !v with
+                          mode =
+                            Slurm
+                              { sv_row = r; sv_dir = c.dir; sv_status = B.status ~s:c.dir; sv_cursor = 0;
+                                sv_confirm = None };
+                          message = "" }
+                  | Some r -> v := { !v with message = describe r ^ ": no Slurm jobs from this cage (submit is off)" }
+                  | None -> ())
               | Confirm r, Char ('y' | 'Y') ->
                   v := { !v with mode = List };
                   (match stop_command r with

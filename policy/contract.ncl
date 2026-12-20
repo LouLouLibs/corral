@@ -343,6 +343,34 @@
           partitions | Array String | default = [],
           # The longest --time, and the default one.
           maxTime | String | default = "24:00:00",
+          # Guardrails. Counts and sums cover every session of the
+          # project. 0 or "" = no limit.
+          # Live jobs at once: running, queued or held.
+          maxJobs | Number | default = 20,
+          # Tasks in one array (--array=0-999 is 1000).
+          maxArrayTasks | Number | default = 1000,
+          # Submissions in any hour (refused ones do not count).
+          maxSubmitsPerHour | Number | default = 30,
+          # Memory held at once by the live jobs, and by one job (one
+          # array task), e.g. "128G". With either set, a job must ask for
+          # memory (or get defaultMem).
+          maxMem | String | default = "",
+          maxMemPerJob | String | default = "",
+          # --mem for a job that asks for none; "" = the cluster's default.
+          defaultMem | String | default = "",
+          # CPU-hours within cpuHoursWindow. A job is charged its worst
+          # case (CPUs x tasks x --time) while it lives, then what sacct
+          # says it used.
+          maxCpuHours | Number | default = 0,
+          cpuHoursWindow | String | default = "24:00:00",
+          # Soft limits: a job over any of these is submitted held and
+          # runs once you approve it on the host (corral ls, key b).
+          askAbove | {
+            cpus | Number | default = 0,
+            tasks | Number | default = 0,
+            cpuHours | Number | default = 0,
+            mem | String | default = "",
+          } | default = {},
         } | default = {},
       } | default = {},
       # Host paths bound into the cage, after the project and before
