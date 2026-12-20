@@ -1,0 +1,253 @@
+(* After a session's Slurm job ends under an open shell (scancel, time
+   limit, preemption, node failure): why it ended, and what to type to
+   carry on — the restart command, the directories the cage shells were
+   in, and the agent sessions to resume. All read on the host, from
+   Slurm and from the cage's $HOME, which outlives the job. *)
+
+(* --- why the job ended ------------------------------------------------ *)
+
+(* Slurm states in which the job still holds (or will hold) its cage.
+   COMPLETING is not one: the cage is going away. *)
+let live_states =
+  [ "PENDING"; "RUNNING"; "CONFIGURING"; "SUSPENDED"; "REQUEUED"; "REQUEUE_HOLD";
+    "REQUEUE_FED"; "RESIZING"; "SIGNALING"; "STAGE_OUT"; "RESV_DEL_HOLD" ]
+
+let is_live_state st = List.mem (String.uppercase_ascii (String.trim st)) live_states
+
+type ended = {
+  state : string;  (** sacct's State, e.g. [TIMEOUT], [CANCELLED by 72727] *)
+  elapsed : string;
+  limit : string;
+}
+
+(* One line of `sacct -X -n -P -o State,Elapsed,Timelimit`. *)
+let parse_sacct out =
+  match List.filter (fun l -> String.trim l <> "") (String.split_on_char '\n' out) with
+  | l :: _ -> (
+      match String.split_on_char '|' (String.trim l) with
+      | state :: elapsed :: limit :: _ when state <> "" -> Some { state; elapsed; limit }
+      | [ state ] when state <> "" -> Some { state; elapsed = ""; limit = "" }
+      | _ -> None)
+  | [] -> None
+
+(* A cancel by uid: name the user when the uid is known here. *)
+let state_words st =
+  match String.split_on_char ' ' st with
+  | [ "CANCELLED"; "by"; uid ] -> (
+      match int_of_string_opt uid with
+      | Some n -> (
+          match Unix.getpwuid n with
+          | pw -> "CANCELLED by " ^ pw.Unix.pw_name
+          | exception Not_found -> st)
+      | None -> st)
+  | _ -> st
+
+let describe e =
+  let st = state_words e.state in
+  let first = List.hd (String.split_on_char ' ' e.state) in
+  let extra =
+    match first with
+    | "TIMEOUT" when e.limit <> "" -> Printf.sprintf " (time limit %s)" e.limit
+    | _ when e.elapsed <> "" -> Printf.sprintf " (after %s)" e.elapsed
+    | _ -> ""
+  in
+  st ^ extra
+
+(* --- where the shells were ------------------------------------------- *)
+
+(* Each interactive cage shell writes its $PWD at every prompt to
+   <home>/.corral/shells[-SESSION]/<pid> (see [bash_profile_hook]);
+   init.sh empties the directory when a job starts, so what is there
+   belongs to this job. *)
+let shells_dir ~home ~session =
+  Printf.sprintf "%s/.corral/shells%s" home
+    (match session with Some n -> "-" ^ n | None -> "")
+
+let mtime f = try (Unix.stat f).Unix.st_mtime with Unix.Unix_error _ -> 0.
+
+let read_first_line f =
+  match open_in f with
+  | exception Sys_error _ -> None
+  | ic ->
+      let l = try Some (String.trim (input_line ic)) with End_of_file -> None in
+      close_in_noerr ic;
+      l
+
+(* Distinct directories, most recently prompted first. *)
+let shell_dirs ~home ~session =
+  let d = shells_dir ~home ~session in
+  let entries = try Array.to_list (Sys.readdir d) with Sys_error _ -> [] in
+  let found =
+    List.filter_map
+      (fun e ->
+        let f = Filename.concat d e in
+        match read_first_line f with
+        | Some p when p <> "" -> Some (mtime f, p)
+        | _ -> None)
+      entries
+  in
+  let sorted = List.sort (fun (a, _) (b, _) -> compare b a) found in
+  List.fold_left (fun acc (_, p) -> if List.mem p acc then acc else acc @ [ p ]) [] sorted
+
+(* Appended to the cage's ~/.bash_profile after ~/.bashrc, so a
+   PROMPT_COMMAND the user's bashrc sets is kept, not replaced. *)
+let bash_profile_hook =
+  {|# corral: remember this shell's directory, so that after the job ends
+# corral can say where you were.
+case $- in *i*)
+  __corral_pwdf="$HOME/.corral/shells${CORRAL_SESSION:+-$CORRAL_SESSION}/$$"
+  mkdir -p "${__corral_pwdf%/*}" 2>/dev/null
+  __corral_pwd() { [ "$PWD" = "${__corral_last:-}" ] || { printf '%s\n' "$PWD" > "$__corral_pwdf" 2>/dev/null && __corral_last=$PWD; }; }
+  case ";${PROMPT_COMMAND:-};" in
+    *";__corral_pwd;"*) ;;
+    *) PROMPT_COMMAND="__corral_pwd${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+  esac
+;; esac
+|}
+
+(* Run by init.sh at session start: the last job's shells are gone. *)
+let init_clear = {|rm -rf "$HOME/.corral/shells${CORRAL_SESSION:+-$CORRAL_SESSION}"
+|}
+
+(* --- agent sessions ---------------------------------------------------- *)
+
+type agent_session = {
+  program : string;  (** claude / codex *)
+  id : string;
+  cwd : string option;  (** the directory to resume it from *)
+  last : float;  (** mtime of its transcript *)
+}
+
+(* The first "cwd":"..." in the head of a JSONL transcript: the
+   directory the agent started in, which is the one its resume looks
+   sessions up by (Claude keys its projects/ folder on it). *)
+let first_cwd f =
+  match open_in_bin f with
+  | exception Sys_error _ -> None
+  | ic ->
+      let len = min (in_channel_length ic) (256 * 1024) in
+      let head = try really_input_string ic len with _ -> "" in
+      close_in_noerr ic;
+      let key = "\"cwd\":\"" in
+      let kl = String.length key and hl = String.length head in
+      let rec find i =
+        if i + kl > hl then None
+        else if String.sub head i kl = key then Some (i + kl)
+        else find (i + 1)
+      in
+      Option.bind (find 0) (fun start ->
+          let b = Buffer.create 64 in
+          let rec go i =
+            if i >= hl then None
+            else
+              match head.[i] with
+              | '"' -> Some (Buffer.contents b)
+              | '\\' when i + 1 < hl ->
+                  (match head.[i + 1] with
+                   | 'n' -> Buffer.add_char b '\n'
+                   | 't' -> Buffer.add_char b '\t'
+                   | c -> Buffer.add_char b c);
+                  go (i + 2)
+              | c -> Buffer.add_char b c; go (i + 1)
+          in
+          go start)
+
+let rec files_under ~depth dir =
+  if depth < 0 then []
+  else
+    match Sys.readdir dir with
+    | exception Sys_error _ -> []
+    | es ->
+        List.concat_map
+          (fun e ->
+            let f = Filename.concat dir e in
+            match (Unix.stat f).Unix.st_kind with
+            | Unix.S_DIR -> files_under ~depth:(depth - 1) f
+            | Unix.S_REG -> [ f ]
+            | _ -> []
+            | exception Unix.Unix_error _ -> [])
+          (Array.to_list es)
+
+let is_uuidish s =
+  String.length s >= 32
+  && String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c = '-') s
+
+(* Claude: <config>/projects/<dir>/<uuid>.jsonl, the uuid is the session. *)
+let claude_sessions config =
+  List.filter_map
+    (fun f ->
+      let b = Filename.basename f in
+      if Filename.check_suffix b ".jsonl" then
+        let id = Filename.chop_suffix b ".jsonl" in
+        if is_uuidish id then Some { program = "claude"; id; cwd = first_cwd f; last = mtime f }
+        else None
+      else None)
+    (files_under ~depth:1 (Filename.concat config "projects"))
+
+(* Codex: <home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl. *)
+let codex_sessions config =
+  List.filter_map
+    (fun f ->
+      let b = Filename.basename f in
+      let n = String.length b in
+      if n > 42 && String.starts_with ~prefix:"rollout-" b && Filename.check_suffix b ".jsonl" then
+        let id = String.sub b (n - 6 - 36) 36 in
+        if is_uuidish id then Some { program = "codex"; id; cwd = first_cwd f; last = mtime f }
+        else None
+      else None)
+    (files_under ~depth:3 (Filename.concat config "sessions"))
+
+(* Sessions written to since [since] (the job's start), newest first, at
+   most [max] per program. *)
+let agent_sessions ?(max = 3) ~home ~since (agents : (string * string) list) =
+  List.concat_map
+    (fun (preset, config_dir) ->
+      let config = Filename.concat home config_dir in
+      let all =
+        match preset with
+        | "claude" -> claude_sessions config
+        | "codex" -> codex_sessions config
+        | _ -> []
+      in
+      let recent = List.filter (fun s -> s.last >= since) all in
+      let sorted = List.sort (fun a b -> compare b.last a.last) recent in
+      List.filteri (fun i _ -> i < max) sorted)
+    agents
+
+let resume_command s =
+  match s.program with
+  | "claude" -> "claude --resume " ^ s.id
+  | "codex" -> "codex resume " ^ s.id
+  | p -> p
+
+let shq w =
+  if w <> ""
+     && String.for_all
+          (fun c ->
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || String.contains "/._-+=:,@%" c)
+          w
+  then w
+  else Filename.quote w
+
+let clock t =
+  let tm = Unix.localtime t in
+  Printf.sprintf "%02d:%02d" tm.Unix.tm_hour tm.Unix.tm_min
+
+(* The note's lines, without the "corral:" prefix the logger adds. *)
+let note ~restart ~dirs ~sessions =
+  [ "  restart:  " ^ restart ]
+  @ (match dirs with
+     | [] -> []
+     | d :: rest ->
+         ("  you were in:  " ^ d)
+         :: List.map (fun d -> "                " ^ d) rest)
+  @ (match sessions with
+     | [] -> []
+     | _ ->
+         "  then, in the cage, resume:"
+         :: List.map
+              (fun s ->
+                let cd = match s.cwd with Some d -> "cd " ^ shq d ^ " && " | None -> "" in
+                Printf.sprintf "    %s%s   (last active %s)" cd (resume_command s) (clock s.last))
+              sessions)

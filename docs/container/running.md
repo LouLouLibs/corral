@@ -21,7 +21,9 @@ scancel <jobid>                                                          # stop 
   stop the session. For a submitted job that is `scancel JOBID`. For an
   `--attach-to` session it cancels only the session's step, because
   cancelling the job would end your whole allocation. The note is printed
-  after every `shell` as well; if the job has ended, it says so instead.
+  after every `shell` as well. If the job has ended (see
+  [When the job ends under you](#when-the-job-ends-under-you)), it says why and how
+  to pick up where you were.
 - **`--detach`** (or no terminal) returns as soon as the job is submitted.
 - **`shell`** opens a login shell in the instance through `srun --overlap
   --pty` on the job's node. It works from any node, and you can open as
@@ -132,6 +134,35 @@ launched it from does not end it. `shell` finds the job through
 `$HOME` (`<stateDir>/apptainer/home`) persists across sessions, so an
 agent's login, history and shell config survive a new job; see
 [Inside the container](inside.md#what-persists).
+
+## When the job ends under you
+
+If the job ends while you are in a `shell` (time limit, `scancel`,
+preemption, node failure), corral says why, from `sacct`, and what to type
+to carry on:
+
+```text
+corral: job 123456 has ended: TIMEOUT (time limit 08:00:00)
+corral:   restart:  corral apptainer --policy /home/alice/myproject/apptainer.ncl --submit
+corral:   you were in:  /work/worktree.main/analysis
+corral:                 /work
+corral:   then, in the cage, resume:
+corral:     cd /work/worktree.main && claude --resume 0f1e2d3c-...   (last active 15:48)
+corral:     cd /work && codex resume 01a2...   (last active 14:02)
+```
+
+- **you were in** lists the directories of the cage's shells, the most
+  recently used first. Each interactive shell records its `$PWD` at every
+  prompt, under `~/.corral/shells[-SESSION]/` in the cage home. A new job
+  clears that directory.
+- **resume** lists the Claude and Codex sessions written to during the job,
+  up to three for each agent, newest first. Each one starts with a `cd` to the
+  directory the agent was started in, which is where `claude --resume`
+  looks the session up.
+
+A job in `COMPLETING` counts as ended. When neither `squeue` nor `sacct`
+answers, corral assumes the job is still running and prints the usual
+note.
 
 ## Several sessions of one project
 

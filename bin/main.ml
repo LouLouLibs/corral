@@ -653,8 +653,11 @@ starts anyway; `build` makes a new one.
 --submit and --attach-to wait for the session to be ready, then open its
 shell; leaving that shell leaves the session running, and prints how to
 get back in and how to stop it (scancel JOBID; for --attach-to, only the
-session's step). `shell` prints the same note. With --detach (or when
-stdin is not a terminal) they return at once instead.
+session's step). `shell` prints the same note. If the job has ended
+(time limit, scancel, ...), the note says why and what to type to carry
+on: the restart command, the directories the cage's shells were in, and
+the Claude/Codex sessions to resume. With --detach (or when stdin is not
+a terminal) they return at once instead.
 
 The policy's `apptainer` section carries what only this host needs:
 image, slurm account/partition/time/gpu/exclude, extra binds (optional ones are
@@ -1146,9 +1149,13 @@ let do_apptainer args =
   (* How to reconnect, as the user would type it: a wrapper script sets
      CORRAL_SHELL_HINT; otherwise this binary's own path, which works
      whether or not it is on PATH. *)
-  let shell_hint =
+  let hint_with last =
     match Sys.getenv_opt "CORRAL_SHELL_HINT" with
-    | Some h when h <> "" -> h
+    | Some h when h <> "" ->
+        (* The wrapper's command for `shell`; the same with [last] in its place. *)
+        if String.ends_with ~suffix:" shell" h then
+          String.sub h 0 (String.length h - 6) ^ " " ^ last
+        else h
     | _ ->
         let abs f = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f in
         (* Quoted only where the shell needs it. *)
@@ -1179,8 +1186,9 @@ let do_apptainer args =
              ([ self; "apptainer"; "--policy"; abs path ]
               @ (if project = policy_project then [] else [ "--project"; project ])
               @ (match !session with Some n -> [ "--session"; n ] | None -> [])
-              @ [ "shell" ]))
+              @ [ last ]))
   in
+  let shell_hint = hint_with "shell" in
   (* The pane broker (docs/dev/panes.md) runs on this host, the user's
      rex host, for the session's whole job. Started detached; a broker
      that finds the session's lock taken exits at once, so starting one
@@ -1252,18 +1260,62 @@ let do_apptainer args =
        Its exit code is passed through. *)
     let rc = Util.run_interactive argv in
     let read f = Option.map String.trim (Util.read_file_opt (s ^ "/" ^ f)) in
-    let running =
-      id = "none"
-      ||
+    let capture prog args =
       match
-        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"squeue"
-          ~args:[| "squeue"; "-h"; "-j"; id; "-o"; "%T" |] ()
+        Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog
+          ~args:(Array.of_list (prog :: args)) ()
       with
-      | Unix.WEXITED 0, out -> String.trim out <> ""
-      | _ -> true (* squeue unreachable: assume it is still there *)
+      | Unix.WEXITED 0, out -> Some out
+      | _ -> None
+      | exception _ -> None
     in
-    if not running then Util.log_info "job %s has ended" id
-    else begin
+    (* How the job ended, from sacct; None while sacct calls it live. *)
+    let sacct () =
+      match capture "sacct" [ "-j"; id; "-X"; "-n"; "-P"; "-o"; "State,Elapsed,Timelimit" ] with
+      | None -> `Unknown
+      | Some out -> (
+          match Resume.parse_sacct out with
+          | Some e when Resume.is_live_state (List.hd (String.split_on_char ' ' e.state)) -> `Live
+          | Some e -> `Ended (Some e)
+          | None -> `Unknown)
+    in
+    (* COMPLETING (just after scancel or a time limit) counts as ended:
+       the cage is going away. squeue that no longer knows the job: ask
+       sacct; both unreachable: assume it is still there. *)
+    let status =
+      if id = "none" then `Running
+      else
+        match capture "squeue" [ "-h"; "-j"; id; "-o"; "%T" ] with
+        | Some out when String.trim out <> "" ->
+            if Resume.is_live_state out then `Running
+            else (match sacct () with `Ended e -> `Ended e | `Live | `Unknown -> `Ended None)
+        | Some _ | None -> ( match sacct () with `Ended e -> `Ended e | `Live | `Unknown -> `Running)
+    in
+    match status with
+    | `Ended e ->
+        Util.log_info "job %s has ended%s" id
+          (match e with Some e -> ": " ^ Resume.describe e | None -> "");
+        let home = Apptainer.home_dir_of ~state_dir in
+        (* The job's start: job.node is written when it starts running. *)
+        let since =
+          try (Unix.stat (s ^ "/job.node")).Unix.st_mtime -. 60. with Unix.Unix_error _ -> 0.
+        in
+        let sessions =
+          Resume.agent_sessions ~home ~since
+            (List.map (fun (a : Policy.agent) -> (a.preset, a.config_dir)) (Policy.agents p))
+        in
+        let restart =
+          hint_with "--submit"
+          ^
+          match read "attached" with
+          | Some j when j <> "" -> Printf.sprintf "   (or --attach-to a live allocation; it ran in %s)" j
+          | _ -> ""
+        in
+        List.iter
+          (fun l -> Util.log_info "%s" l)
+          (Resume.note ~restart ~dirs:(Resume.shell_dirs ~home ~session:!session) ~sessions);
+        exit rc
+    | `Running ->
       let node = match read "job.node" with Some n when n <> "" -> " on " ^ n | _ -> "" in
       Util.log_info "left the session running (%s%s)"
         (if id = "none" then "instance " ^ instance else "job " ^ id) node;
@@ -1278,9 +1330,8 @@ let do_apptainer args =
           | _ -> Printf.sprintf "srun --overlap --jobid %s apptainer instance stop %s" id instance
         else Printf.sprintf "scancel %s" id
       in
-      Util.log_info "  stop:    %s" stop
-    end;
-    exit rc
+      Util.log_info "  stop:    %s" stop;
+      exit rc
   in
   (* What `corral ls` reads to list this session without the policy. *)
   let register_cage () =

@@ -53,7 +53,8 @@ let session_dir o = session_dir_of ~state_dir:o.state_dir o.session
 
 (* One $HOME for every session of a project: one agent login, one
    history, whichever session it runs in. *)
-let home_dir o = base_dir ~state_dir:o.state_dir ^ "/home"
+let home_dir_of ~state_dir = base_dir ~state_dir ^ "/home"
+let home_dir o = home_dir_of ~state_dir:o.state_dir
 
 let check_session_name n =
   let ok_char c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' in
@@ -480,12 +481,15 @@ let init_script (p : Policy.t) =
       (Printf.sprintf "corral-egress-proxy --relay-from 127.0.0.1:%d --relay-to unix:%s >> \"$log\" 2>&1 &\n"
          proxy_port sock)
   end;
+  (* This job's shells record their directories afresh (Resume). *)
+  add Resume.init_clear;
   add
     {|cat > "$HOME/.bash_profile" <<'EOF'
 . /etc/corral/profile.sh
 [ -f ~/.bashrc ] && . ~/.bashrc
-EOF
 |};
+  add Resume.bash_profile_hook;
+  add "EOF\n";
   List.iter (fun a -> add (agent_init p a)) (Policy.agents p);
   add "\ncd /work\n";
   List.iteri
