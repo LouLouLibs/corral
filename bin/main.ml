@@ -1282,7 +1282,7 @@ let do_apptainer args =
     (* COMPLETING (just after scancel or a time limit) counts as ended:
        the cage is going away. squeue that no longer knows the job: ask
        sacct; both unreachable: assume it is still there. *)
-    let status =
+    let status_now () =
       if id = "none" then `Running
       else
         match capture "squeue" [ "-h"; "-j"; id; "-o"; "%T" ] with
@@ -1290,6 +1290,17 @@ let do_apptainer args =
             if Resume.is_live_state out then `Running
             else (match sacct () with `Ended e -> `Ended e | `Live | `Unknown -> `Ended None)
         | Some _ | None -> ( match sacct () with `Ended e -> `Ended e | `Live | `Unknown -> `Running)
+    in
+    (* A shell killed by a signal (its step ended at a time limit
+       or by scancel) may beat Slurm to marking the job: look again for a
+       few seconds before calling it running. *)
+    let status =
+      let rec go n =
+        match status_now () with
+        | `Running when rc >= 128 && n > 0 -> Unix.sleepf 2.; go (n - 1)
+        | st -> st
+      in
+      go 5
     in
     match status with
     | `Ended e ->

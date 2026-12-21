@@ -177,13 +177,16 @@ let log_phase ?(name = "corral") fmt =
    time limit, scancel), never turn off: mouse tracking and its
    encodings, focus events, bracketed paste, application cursor keys and
    keypad, kitty keyboard flags, xterm modifyOtherKeys. Left on, every
-   mouse move reaches the shell as text like "35;93;47M". Terminals
-   ignore sequences they do not know, so this is safe to send to any. *)
+   mouse move reaches the shell as text like "35;93;47M". Also line
+   wrapping (off, later lines are cut at the pane's width) and the
+   scroll region (set, they are drawn over the old screen), then a fresh
+   line with the rest of the screen cleared. Terminals ignore sequences
+   they do not know, so this is safe to send to any. *)
 let terminal_reset_sequence =
   String.concat ""
     [ "\027[?1000l"; "\027[?1002l"; "\027[?1003l"; "\027[?1005l"; "\027[?1006l";
       "\027[?1015l"; "\027[?1016l"; "\027[?1004l"; "\027[?2004l"; "\027[?1l"; "\027>";
-      "\027[<u"; "\027[>4m"; "\027[?25h"; "\027[0m" ]
+      "\027[<u"; "\027[>4m"; "\027[?25h"; "\027[0m"; "\027[?7h"; "\027[r"; "\r\n\027[J" ]
 
 (* Run [f], which hands the terminal to an interactive child and returns
    its exit code, then take the terminal back: the line settings saved
