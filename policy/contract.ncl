@@ -395,6 +395,16 @@
       panes | {
         enable | Bool | default = false,
         maxPanes | Number | default = 8,
+        # Ctrl-G in the cage (its $VISUAL, corral-pane edit): the text is
+        # edited on the rex host, in a float running this editor; "" =
+        # $EDITOR where the broker runs (the shell `corral apptainer shell`
+        # ran from), else vi. Word-split, then the file, e.g. "hx".
+        editor | String | default = "",
+        # The editor gets PATH, HOME, LANG, XDG_*_HOME and a few more from
+        # that shell (rex starts panes with a bare environment); more names
+        # here, e.g. ["HELIX_RUNTIME"]. Never secrets: rex keeps a pane's
+        # environment.
+        editorEnv | Array String | default = [],
       } | default = {},
       # How `corral apptainer build` makes `image` from this policy: Nix
       # builds mkImage (the policy's JSON in $CORRAL_IMAGE_POLICY_JSON), Apptainer

@@ -154,6 +154,10 @@ type panes = {
       (** Stage [corral-pane] and the agents' hooks in the cage, and start
           a pane broker when [corral apptainer shell] runs in rex. *)
   max_panes : int;  (** Panes the broker keeps open at once. *)
+  editor : string;
+      (** The host's editor for [corral-pane edit] (Ctrl-G in the cage);
+          "" = $EDITOR where the broker runs, else vi. *)
+  editor_env : string list;  (** More variables, by name, that editor gets. *)
 }
 
 val no_panes : panes

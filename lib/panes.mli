@@ -74,11 +74,14 @@ type request =
   | Key of { target : string; keys : string list }
   | Read of { target : string; lines : int option }
   | Close of { target : string }
-  | Edit of { from : string option; bounds : float * float * float * float; command : string }
-      (** A focused float running only [command] (no shell after it), which
-          hands the focus back to [from] when it closes: an editor. *)
+  | Edit of { from : string option; bounds : float * float * float * float; text : string; name : string }
+      (** [text] in a file of the broker's (named [name]), opened in the
+          host's editor in a focused float over [from]; [Check] returns
+          the file's text once the editor has quit, and the focus goes
+          back to [from]. *)
   | Check of { target : string }
-      (** Whether a pane opened here is still open. *)
+      (** Whether a pane opened here is still open; for a closed [Edit]
+          pane, also its text. *)
 
 type envelope = { id : string; deadline : float option; request : request }
 
@@ -97,9 +100,7 @@ val reply_err : id:string -> code -> string -> string
 val nonce_env : string
 
 val pane_script :
-  ?keep:bool ->
-  jobid:string -> instance:string -> nonce:string -> label:string option -> command:string option -> unit -> string
-(** [keep] (default true): a login shell stays after [command]. *)
+  jobid:string -> instance:string -> nonce:string -> label:string option -> command:string option -> string
 
 val open_args :
   jobid:string ->
@@ -113,8 +114,6 @@ val open_args :
   string list
 
 val float_args :
-  ?keep:bool ->
-  ?focus:bool ->
   jobid:string ->
   instance:string ->
   nonce:string ->
@@ -123,10 +122,26 @@ val float_args :
   label:string option ->
   bounds:float * float * float * float ->
   command:string option ->
-  unit ->
   string list
 (** [rex api call session.new_layer ARGS], running the same program as a
     split. *)
+
+val editor_env_names : string list
+(** Variables the host's editor gets from the broker's environment (rex
+    starts panes with its own, bare one). *)
+
+val editor_cmd_env : string
+
+val editor_args :
+  session:string ->
+  window:string option ->
+  bounds:float * float * float * float ->
+  env:(string * string) list ->
+  editor:string ->
+  file:string ->
+  string list
+(** [rex api call session.new_layer ARGS] for [edit]: [editor] (through
+    the environment, word-split by sh) on [file], focused, on the host. *)
 
 val send_args : block:string -> text:string -> string list
 val key_args : block:string -> keys:string list -> string list
@@ -176,6 +191,8 @@ type config = {
   instance : string;
   home_pane : string;
   max_panes : int;
+  editor : string;  (** for [edit]; "" = $EDITOR where the broker runs, else vi *)
+  editor_env : string list;  (** more variables the editor gets *)
 }
 
 val broker : config -> unit

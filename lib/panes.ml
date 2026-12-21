@@ -103,7 +103,7 @@ type request =
   | Key of { target : string; keys : string list }
   | Read of { target : string; lines : int option }
   | Close of { target : string }
-  | Edit of { from : string option; bounds : float * float * float * float; command : string }
+  | Edit of { from : string option; bounds : float * float * float * float; text : string; name : string }
   | Check of { target : string }
 
 type envelope = { id : string; deadline : float option; request : request }
@@ -213,13 +213,19 @@ let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
     | Some "close" ->
         let* target = target () in
         Ok (Close { target })
-    | Some "edit" -> (
+    | Some "edit" ->
         let* from = name "from" "from" in
         let* bounds = bounds () in
-        match str "command" with
-        | Some c when c <> "" && String.length c <= max_command && not (String.contains c '\000') ->
-            Ok (Edit { from; bounds = Option.value bounds ~default:edit_bounds; command = c })
-        | _ -> Error "command: one to 4096 bytes, no NUL")
+        let* text =
+          match str "text" with
+          | Some t when String.length t <= max_text && not (String.contains t '\000') -> Ok t
+          | Some _ -> Error "text: at most 64 KiB, no NUL"
+          | None -> Error "text missing"
+        in
+        (* Only a file name for the editor to see (its extension picks the
+           syntax); anything else becomes edit.txt. *)
+        let name = match str "name" with Some n when is_name n -> n | _ -> "edit.txt" in
+        Ok (Edit { from; bounds = Option.value bounds ~default:edit_bounds; text; name })
     | Some "check" ->
         let* target = target () in
         Ok (Check { target })
@@ -247,12 +253,11 @@ let nonce_env = "CORRAL_PANE_NONCE"
    pane id ($REX_BLOCK, which rex sets) and label. The nonce rides in the
    srun's own argv, where the broker checks it. Run with --shell=none, so
    the pane closes when the srun ends. *)
-let pane_script ?(keep = true) ~jobid ~instance ~nonce ~label ~command () =
+let pane_script ~jobid ~instance ~nonce ~label ~command =
   let inner =
     match command with
     | None -> "/bin/bash -l"
-    | Some c when keep -> "/bin/bash -l -c " ^ q (c ^ "\nexec /bin/bash -l")
-    | Some c -> "/bin/bash -l -c " ^ q c
+    | Some c -> "/bin/bash -l -c " ^ q (c ^ "\nexec /bin/bash -l")
   in
   Printf.sprintf
     "exec srun --overlap --jobid %s --pty apptainer exec --cleanenv \
@@ -275,25 +280,57 @@ let open_args ~jobid ~instance ~nonce ~anchor ~session ~label ~place ~command =
   where
   @ [ "--focus=false"; "--shell=none"; "--json" ]
   @ (match label with Some l -> [ "--label"; l ] | None -> [])
-  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command () ]
+  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]
 
 (* rex argv for a float: session.new_layer in [window] of [session] (no
    window: the session's active one). The same program as a split. *)
-let float_args ?(keep = true) ?(focus = false) ~jobid ~instance ~nonce ~session ~window ~label ~bounds:(x, y, w, h)
-    ~command () =
+let float_args ~jobid ~instance ~nonce ~session ~window ~label ~bounds:(x, y, w, h) ~command =
   let block =
     [ "flavor", `String "com.superlogical.terminal.shell";
       "options",
       `Assoc
         [ "shell", `String "none";
-          "command", `List (List.map (fun s -> `String s) [ "sh"; "-c"; pane_script ~keep ~jobid ~instance ~nonce ~label ~command () ]) ] ]
+          "command", `List (List.map (fun s -> `String s) [ "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]) ] ]
     @ match label with Some l -> [ "label", `String l ] | None -> []
   in
   let args =
     `Assoc
       ([ "session_id", `String session;
          "bounds", `List [ `Float x; `Float y; `Float w; `Float h ];
-         "focus", `Bool focus;
+         "focus", `Bool false;
+         "layout", `Assoc [ "block", `Assoc block ] ]
+      @ match window with Some w -> [ "window_id", `String w ] | None -> [])
+  in
+  [ "api"; "call"; "session.new_layer"; Yojson.Safe.to_string args ]
+
+(* The host's editor, for `edit`: what runs where the broker does, in a
+   float over the cage pane. The rex server's environment is bare, so the
+   editor gets [env] (names and values from the broker's own); the editor
+   command goes through it too, never into the script. *)
+let editor_env_names =
+  [ "PATH"; "HOME"; "USER"; "LOGNAME"; "SHELL"; "LANG"; "LC_ALL"; "LC_CTYPE"; "COLORTERM"; "TMPDIR";
+    "XDG_CONFIG_HOME"; "XDG_DATA_HOME"; "XDG_CACHE_HOME"; "XDG_STATE_HOME"; "XDG_RUNTIME_DIR" ]
+
+let editor_cmd_env = "CORRAL_HOST_EDITOR"
+
+let editor_args ~session ~window ~bounds:(x, y, w, h) ~env ~editor ~file =
+  let env = List.filter (fun (k, _) -> k <> editor_cmd_env) env @ [ (editor_cmd_env, editor) ] in
+  let block =
+    [ "flavor", `String "com.superlogical.terminal.shell";
+      "label", `String "edit";
+      "options",
+      `Assoc
+        [ "shell", `String "none";
+          "cwd", `String (Filename.dirname file);
+          "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) env);
+          "command",
+          `List (List.map (fun s -> `String s) [ "sh"; "-c"; "exec $" ^ editor_cmd_env ^ " \"$1\""; "sh"; file ]) ] ]
+  in
+  let args =
+    `Assoc
+      ([ "session_id", `String session;
+         "bounds", `List [ `Float x; `Float y; `Float w; `Float h ];
+         "focus", `Bool true;
          "layout", `Assoc [ "block", `Assoc block ] ]
       @ match window with Some w -> [ "window_id", `String w ] | None -> [])
   in
@@ -452,9 +489,10 @@ let block_exists block =
 
 (* --- broker state (host only) ----------------------------------------------------------- *)
 
-(* [back]: the pane to focus again once this one closes (an editor
-   float), "" for none. *)
-type pane = { pid : string; label : string; nonce : string; created : float; back : string }
+(* [back]: the pane to focus again once this one closes, "" for none.
+   [edit_dir]: an `edit` pane's host dir, holding the file its editor
+   works on; "" for a cage pane. *)
+type pane = { pid : string; label : string; nonce : string; created : float; back : string; edit_dir : string }
 
 let state_to_json panes =
   `Assoc
@@ -465,7 +503,7 @@ let state_to_json panes =
            (fun p ->
              `Assoc
                [ "id", `String p.pid; "label", `String p.label; "nonce", `String p.nonce;
-                 "created", `Float p.created; "back", `String p.back ])
+                 "created", `Float p.created; "back", `String p.back; "edit_dir", `String p.edit_dir ])
            panes) ]
 
 let state_of_json j =
@@ -477,7 +515,8 @@ let state_of_json j =
           | Some (`String pid), Some (`String label), Some (`String nonce) when is_name pid ->
               let created = match assoc "created" p with Some (`Float f) -> f | _ -> 0. in
               let back = match assoc "back" p with Some (`String b) when is_name b -> b | _ -> "" in
-              Some { pid; label; nonce; created; back }
+              let edit_dir = match assoc "edit_dir" p with Some (`String d) -> d | _ -> "" in
+              Some { pid; label; nonce; created; back; edit_dir }
           | _ -> None)
         ps
   | _ -> []
@@ -552,6 +591,8 @@ type config = {
   instance : string;
   home_pane : string;
   max_panes : int;
+  editor : string;  (** for `edit`; "" = $EDITOR where the broker runs, else vi *)
+  editor_env : string list;  (** more variables the editor gets *)
 }
 
 let log fmt =
@@ -575,8 +616,26 @@ let take_lock ~s =
       Some fd
   | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EACCES), _, _) -> Unix.close fd; None
 
+(* `edit` files, under the host-only panes dir. *)
+let edit_root ~s = Filename.concat (host_dir ~s) "edit"
+
+(* An edit dir holds one file, written by the broker. *)
+let rm_edit_dir dir =
+  (try Array.iter (fun f -> try Unix.unlink (Filename.concat dir f) with Unix.Unix_error _ -> ()) (Sys.readdir dir)
+   with Sys_error _ -> ());
+  try Unix.rmdir dir with Unix.Unix_error _ -> ()
+
+let edit_file_name p =
+  match try Sys.readdir p.edit_dir with Sys_error _ -> [||] with
+  | [| f |] -> f
+  | _ -> "edit.txt"
+
 let broker (c : config) =
   let s = c.s in
+  let editor () =
+    if c.editor <> "" then c.editor
+    else match Sys.getenv_opt "EDITOR" with Some e when String.trim e <> "" -> e | _ -> "vi"
+  in
   Random.self_init ();
   (match take_lock ~s with Some _ -> () | None -> log "another broker holds %s" (lock_file ~s); exit 0);
   List.iter
@@ -600,9 +659,14 @@ let broker (c : config) =
     ref
       (match Util.read_file_opt (state_file ~s) with
        | Some t -> (
-           try List.filter (fun p -> ours p <> `No) (state_of_json (Yojson.Safe.from_string t)) with _ -> [])
+           try List.filter (fun p -> p.edit_dir = "" && ours p <> `No) (state_of_json (Yojson.Safe.from_string t))
+           with _ -> [])
        | None -> [])
   in
+  (* Editors from before a restart are gone with their text. *)
+  Array.iter
+    (fun d -> rm_edit_dir (Filename.concat (edit_root ~s) d))
+    (try Sys.readdir (edit_root ~s) with Sys_error _ -> [||]);
   let save () =
     let tmp = state_file ~s ^ ".tmp" in
     Util.write_file ~perm:0o600 tmp (Yojson.Safe.to_string (state_to_json !panes));
@@ -614,6 +678,7 @@ let broker (c : config) =
   let gone p =
     panes := List.filter (fun x -> x.pid <> p.pid) !panes;
     save ();
+    if p.edit_dir <> "" then rm_edit_dir p.edit_dir;
     log "closed %s" p.pid;
     if p.back <> "" then ignore (rex [ "focus"; p.back ])
   in
@@ -623,8 +688,14 @@ let broker (c : config) =
     match live_blocks ~session with
     | None -> ()
     | Some live ->
+        (* An edit pane waits for the `check` that collects its text,
+           unless nobody came for it in ten minutes. *)
+        let now = Unix.gettimeofday () in
         List.iter
-          (fun p -> if (not (List.mem p.pid live)) && block_exists p.pid = `No then gone p)
+          (fun p ->
+            if (p.edit_dir = "" || now -. p.created > 600.)
+               && (not (List.mem p.pid live)) && block_exists p.pid = `No
+            then gone p)
           !panes
   in
   let find t =
@@ -646,7 +717,17 @@ let broker (c : config) =
         | `No -> reply_err ~id Not_ours ("pane " ^ p.pid ^ " is no longer a shell in this cage")
         | `Unknown -> reply_err ~id Rex "rex did not answer")
   in
-  let open_pane ~id ?(keep = true) ?(focus = false) ?(back = false) ~label ~place ~from ~command () =
+  (* The session and window to float over: the anchor's. *)
+  let layer_of anchor =
+    match Option.map (fun a -> rex_json [ "block"; "inspect"; a; "--json" ]) anchor with
+    | Some (Ok j) -> (
+        let sid = match assoc "session_id" j with Some (`String s) -> s | _ -> session in
+        match Option.bind (assoc "block" j) (assoc "window_id") with
+        | Some (`String w) -> (sid, Some w)
+        | _ -> (sid, None))
+    | _ -> (session, None)
+  in
+  let open_pane ~id ?edit ~label ~place ~from ~command () =
         prune ();
         if List.length !panes >= c.max_panes then
           reply_err ~id Limit (Printf.sprintf "at most %d panes (apptainer.panes.maxPanes)" c.max_panes)
@@ -685,20 +766,20 @@ let broker (c : config) =
               in
               let nonce = random_nonce () in
               let args =
-                match place with
-                | Float (x, y, w, h) ->
-                    (* Over the anchor's window, in the anchor's session. *)
-                    let session, window =
-                      match Option.map (fun a -> rex_json [ "block"; "inspect"; a; "--json" ]) anchor with
-                      | Some (Ok j) -> (
-                          let sid = match assoc "session_id" j with Some (`String s) -> s | _ -> session in
-                          match Option.bind (assoc "block" j) (assoc "window_id") with
-                          | Some (`String w) -> (sid, Some w)
-                          | _ -> (sid, None))
-                      | _ -> (session, None)
+                match (place, edit) with
+                | Float bounds, Some (_, file) ->
+                    let session, window = layer_of anchor in
+                    let env =
+                      List.filter_map
+                        (fun k -> match Sys.getenv_opt k with Some v when v <> "" -> Some (k, v) | _ -> None)
+                        (editor_env_names @ c.editor_env)
                     in
-                    float_args ~keep ~focus ~jobid:c.jobid ~instance:c.instance ~nonce ~session ~window ~label
-                      ~bounds:(x, y, w, h) ~command ()
+                    editor_args ~session ~window ~bounds ~env ~editor:(editor ()) ~file
+                | Float (x, y, w, h), None ->
+                    (* Over the anchor's window, in the anchor's session. *)
+                    let session, window = layer_of anchor in
+                    float_args ~jobid:c.jobid ~instance:c.instance ~nonce ~session ~window ~label
+                      ~bounds:(x, y, w, h) ~command
                 | _ -> open_args ~jobid:c.jobid ~instance:c.instance ~nonce ~anchor ~session ~label ~place ~command
               in
               match rex_json args with
@@ -706,8 +787,12 @@ let broker (c : config) =
                   match assoc "block_ids" j with
                   | Some (`List (`String pid :: _)) when is_name pid ->
                       let label = Option.value label ~default:"" in
-                      let back = if back then Option.value from ~default:c.home_pane else "" in
-                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday (); back } ];
+                      let back, edit_dir =
+                        match edit with
+                        | Some (dir, _) -> (Option.value from ~default:c.home_pane, dir)
+                        | None -> ("", "")
+                      in
+                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday (); back; edit_dir } ];
                       save ();
                       log "opened %s %s" pid label;
                       reply_ok ~id [ "pane", `String pid; "label", `String label ]
@@ -720,8 +805,17 @@ let broker (c : config) =
         reply_ok ~id
           [ "panes", `List (List.map (fun p -> `Assoc [ "id", `String p.pid; "label", `String p.label ]) !panes) ]
     | Open { label; place; from; command } -> open_pane ~id ~label ~place ~from ~command ()
-    | Edit { from; bounds; command } ->
-        open_pane ~id ~keep:false ~focus:true ~back:true ~label:None ~place:(Float bounds) ~from ~command:(Some command) ()
+    | Edit { from; bounds; text; name } -> (
+        (* The text goes to a file of the broker's own, in a fresh dir
+           under the host-only panes dir; the host's editor opens it. *)
+        let dir = Filename.concat (edit_root ~s) (Printf.sprintf "%d-%s" (Unix.getpid ()) (random_nonce ())) in
+        match Util.mkdir_p ~perm:0o700 dir; publish ~work ~dir ~name text with
+        | exception e -> reply_err ~id Rex ("cannot write the file to edit: " ^ Printexc.to_string e)
+        | () ->
+            let file = Filename.concat dir name in
+            let r = open_pane ~id ~edit:(dir, file) ~label:None ~place:(Float bounds) ~from ~command:None () in
+            if not (List.exists (fun p -> p.edit_dir = dir) !panes) then rm_edit_dir dir;
+            r)
     | Check { target } -> (
         match List.find_opt (fun p -> p.pid = target) !panes with
         | None -> reply_ok ~id [ "open", `Bool false ]
@@ -730,8 +824,16 @@ let broker (c : config) =
             | `Yes -> reply_ok ~id [ "open", `Bool true ]
             | `Unknown -> reply_err ~id Rex "rex did not answer"
             | `No ->
+                (* An editor that has quit: its file, as it left it. *)
+                let text =
+                  if p.edit_dir = "" then []
+                  else
+                    match read_untrusted ~max:max_text (Filename.concat p.edit_dir (edit_file_name p)) with
+                    | Ok t -> [ "text", `String t ]
+                    | Error e -> log "edit %s: %s" p.pid e; []
+                in
                 gone p;
-                reply_ok ~id [ "open", `Bool false ]))
+                reply_ok ~id ([ "open", `Bool false ] @ text)))
     | Send { target; text; submit } ->
         guarded ~id target (fun p ->
             match rex (send_args ~block:p.pid ~text) with
@@ -922,10 +1024,11 @@ Panes (each a new login shell in this cage, at /work, shown in rex):
                                   type TEXT into P (--enter: then press Enter)
   corral-pane key P KEY...        press keys: enter, ctrl+c, escape, up, ...
   corral-pane close P
-  corral-pane edit FILE...        $EDITOR on FILE in a float over your pane,
-                                  focused; returns once it quits (the cage's
-                                  $VISUAL, for Ctrl-G in claude and codex).
-                                  Not in rex: $EDITOR right here.
+  corral-pane edit FILE           edit FILE in the rex host's editor, in a
+                                  float over your pane; returns once it
+                                  quits (the cage's $VISUAL, for Ctrl-G in
+                                  claude and codex). Not in rex: $EDITOR
+                                  right here.
 
 Messages (between agents running claude or codex anywhere in this cage):
   corral-pane agents              agents on the bus (id, label, harness,
@@ -1089,23 +1192,35 @@ case "$verb" in
     [ "${1:-}" = -n ] && n=${2:-0}
     call "$(jq -nc --arg t "$t" --argjson n "$n" '{verb:"read",target:$t,lines:$n}')" | jq -r '.text' ;;
   edit)
-    # $EDITOR in a float; no broker or no pane of ours: right here.
-    ed=${CORRAL_EDITOR:-${EDITOR:-vi}}
-    case "$ed" in *corral-edit*|*corral-pane*) ed=vi ;; esac
-    [ -n "${CORRAL_PANE:-}" ] && [ -d "$PANES/req" ] || exec $ed "$@"
+    # The file is edited on the rex host, in its editor, in a float over
+    # this pane; its text goes there and back through the broker. No
+    # broker, no pane, several files or a big one: $EDITOR right here.
+    local_ed() {
+      ed=${CORRAL_EDITOR:-${EDITOR:-vi}}
+      case "$ed" in *corral-edit*|*corral-pane*) ed=vi ;; esac
+      exec $ed "$@"
+    }
+    [ $# -ge 1 ] || local_ed "$@"
+    f=${!#}
+    [ -n "${CORRAL_PANE:-}" ] && [ -d "$PANES/req" ] && [ -f "$f" ] || local_ed "$@"
+    [ "$(wc -c < "$f")" -le 60000 ] || local_ed "$@"
     t=$(cat "$PANES/rep/.alive" 2>/dev/null || echo 0)
-    [ $(( $(date +%s) - ${t%%.*} )) -lt 60 ] || exec $ed "$@"
-    cmd="cd $(printf %q "$PWD") && exec $ed"
-    for a in "$@"; do cmd+=" $(printf %q "$a")"; done
-    pane=$(call "$(jq -nc --arg f "$CORRAL_PANE" --arg c "$cmd" '{verb:"edit",from:$f,command:$c}')" 2>/dev/null \
-             | jq -r '.pane // empty')
-    [ -n "$pane" ] || exec $ed "$@"
-    # Until the float has closed. Success either way: claude and codex
-    # drop the edit on a non-zero exit.
+    [ $(( $(date +%s) - ${t%%.*} )) -lt 60 ] || local_ed "$@"
+    pane=$(call "$(jq -nc --arg f "$CORRAL_PANE" --rawfile t "$f" --arg n "$(basename "$f")" \
+                    '{verb:"edit",from:$f,text:$t,name:$n}')" 2>/dev/null | jq -r '.pane // empty')
+    [ -n "$pane" ] || local_ed "$@"
+    # Until the editor has quit: then its text replaces the file's. Exit 0
+    # either way: claude and codex drop the edit on a non-zero exit.
     fails=0
     while sleep 0.4; do
       if o=$(call "$(jq -nc --arg t "$pane" '{verb:"check",target:$t}')" 2>/dev/null); then
-        fails=0; [ "$(jq -r '.open' <<<"$o")" = true ] || break
+        fails=0
+        [ "$(jq -r '.open' <<<"$o")" = true ] && continue
+        if jq -e 'has("text")' <<<"$o" >/dev/null; then
+          jq -j '.text' <<<"$o" > "$f.corral-edit" && cat "$f.corral-edit" > "$f"
+          rm -f "$f.corral-edit"
+        fi
+        break
       else
         fails=$((fails + 1)); [ $fails -lt 10 ] || break
       fi

@@ -1792,7 +1792,8 @@ let do_apptainer args =
       in
       if not (Panes.is_name pane) then (Util.log_error "panes-broker: bad pane id %S" pane; exit 2);
       Panes.broker
-        { Panes.s; jobid; instance; home_pane = pane; max_panes = max 1 p.apptainer.panes.max_panes };
+        { Panes.s; jobid; instance; home_pane = pane; max_panes = max 1 p.apptainer.panes.max_panes;
+          editor = p.apptainer.panes.editor; editor_env = p.apptainer.panes.editor_env };
       exit 0
   | `Slurm (cmd, id) -> (
       let s = Apptainer.session_dir_of ~state_dir !session in

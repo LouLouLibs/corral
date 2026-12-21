@@ -194,7 +194,7 @@ corral-pane ls                                   # the panes corral-pane opened
 corral-pane read tests -n 40                     # a pane's screen
 corral-pane send tests --enter "make check"      # type into it (key: press keys)
 corral-pane close tests
-corral-pane edit notes.md                        # $EDITOR in a float; returns when it quits
+corral-pane edit notes.md                        # edit it in the rex host's editor, in a float
 
 corral-pane agents                               # claude/codex sessions in this cage
 corral-pane msg rev "review /work/src/foo.jl"    # a message to an agent, by label or id
@@ -213,12 +213,16 @@ corral-pane inbox                                # your unread messages
   pane's `srun`; never into your own shell panes (they can fall back to a
   host shell). Your panes can still be split (`open` from them, or
   `--from <block id>`).
-- **Ctrl-G opens the editor in a float.** With panes on, the cage's
-  `$VISUAL` is `corral-edit` (`corral-pane edit`): Ctrl-G in Claude or
-  Codex opens `$EDITOR` (`CORRAL_EDITOR` wins) in a focused float over
-  your pane, waits for it to quit, and gives the focus back. Outside rex,
-  or with no broker, the editor runs in place. A policy `env.VISUAL`
-  replaces it.
+- **Ctrl-G edits on the rex host.** With panes on, the cage's `$VISUAL`
+  is `corral-edit` (`corral-pane edit`): Ctrl-G in Claude or Codex sends
+  the prompt to the broker, which opens it in the host's editor
+  (`apptainer.panes.editor`, else `$EDITOR` of the shell that ran
+  `corral apptainer shell`) in a focused float over your pane, with that
+  host's config. When the editor quits, the text goes back into the
+  cage's file and the focus returns. Nothing about the editor is needed
+  in the image. Outside rex, with no broker, or for a file over 60 KB,
+  the cage's own `$EDITOR` (`CORRAL_EDITOR` wins) runs in place. A
+  policy `env.VISUAL` replaces `corral-edit`.
 - **Several shells:** run `corral apptainer ... shell` in as many rex panes
   as you like; there is one broker per session, and `open` from any of them
   splits that pane.

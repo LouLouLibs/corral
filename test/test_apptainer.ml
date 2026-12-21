@@ -212,7 +212,7 @@ let test_panes () =
   check "bounds: positive size" (is_err (r {|"verb":"open","place":"float","bounds":[0.1,0.1,0,0.5]|}));
   (let fa =
      Panes.float_args ~jobid:"42" ~instance:"corral-h" ~nonce:"abc123" ~session:"session:9"
-       ~window:(Some "window:3") ~label:(Some "rev") ~bounds:(0.1, 0.2, 0.5, 0.6) ~command:(Some "claude") ()
+       ~window:(Some "window:3") ~label:(Some "rev") ~bounds:(0.1, 0.2, 0.5, 0.6) ~command:(Some "claude")
    in
    match fa with
    | [ "api"; "call"; "session.new_layer"; js ] ->
@@ -239,23 +239,42 @@ let test_panes () =
        check "float: same program as a split, with its nonce"
          (contains "exec srun --overlap --jobid '42'" script && contains "'CORRAL_PANE_NONCE=abc123'" script)
    | _ -> check "float: rex api call session.new_layer" false);
-  (* An editor: a focused float, no shell after the command. *)
+  (* edit: the text, and only a file name, for the host's editor. *)
   check "edit"
-    (got (r {|"verb":"edit","from":"block:7","command":"vi /tmp/x"|})
-     = Ok ("1-2", Panes.Edit { from = Some "block:7"; bounds = Panes.edit_bounds; command = "vi /tmp/x" }));
-  check "edit needs a command" (is_err (r {|"verb":"edit"|}));
-  check "edit: bounds checked" (is_err (r {|"verb":"edit","command":"vi","bounds":[0.5,0,0.6,1]|}));
+    (got (r {|"verb":"edit","from":"block:7","text":"hi\n","name":"prompt.md"|})
+     = Ok ("1-2", Panes.Edit { from = Some "block:7"; bounds = Panes.edit_bounds; text = "hi\n"; name = "prompt.md" }));
+  check "edit: a path is not a name"
+    (match got (r {|"verb":"edit","text":"","name":"../../etc/passwd"|}) with
+     | Ok (_, Panes.Edit { name; _ }) -> name = "edit.txt"
+     | _ -> false);
+  check "edit needs text" (is_err (r {|"verb":"edit"|}));
+  check "edit: text bound" (is_err (r (Printf.sprintf {|"verb":"edit","text":"%s"|} (String.make 70000 'x'))));
+  check "edit: bounds checked" (is_err (r {|"verb":"edit","text":"","bounds":[0.5,0,0.6,1]|}));
   check "check" (got (r {|"verb":"check","target":"block:7"|}) = Ok ("1-2", Panes.Check { target = "block:7" }));
   (match
-     Panes.float_args ~keep:false ~focus:true ~jobid:"42" ~instance:"i" ~nonce:"n" ~session:"session:9" ~window:None
-       ~label:None ~bounds:Panes.edit_bounds ~command:(Some "cd /tmp && exec vi /tmp/x") ()
+     Panes.editor_args ~session:"session:9" ~window:(Some "window:3") ~bounds:Panes.edit_bounds
+       ~env:[ ("PATH", "/bin"); (Panes.editor_cmd_env, "evil") ] ~editor:"ed -p '*'" ~file:"/h/edit/1-a/p.md"
    with
-   | [ _; _; _; js ] ->
-       check "edit float: focused" (contains {|"focus":true|} js);
-       check "edit float: no shell after the editor" (not (contains "exec /bin/bash -l" js))
+   | [ "api"; "call"; "session.new_layer"; js ] -> (
+       let j = Yojson.Safe.from_string js in
+       let g k = match j with `Assoc l -> List.assoc_opt k l | _ -> None in
+       check "edit float: focused, over the window" (g "focus" = Some (`Bool true) && g "window_id" = Some (`String "window:3"));
+       match g "layout" with
+       | Some (`Assoc [ ("block", `Assoc b) ]) -> (
+           match List.assoc_opt "options" b with
+           | Some (`Assoc o) ->
+               check "edit float: no shell, in the file's dir"
+                 (List.assoc_opt "shell" o = Some (`String "none") && List.assoc_opt "cwd" o = Some (`String "/h/edit/1-a"));
+               check "edit float: the editor through the environment, once"
+                 (List.assoc_opt "env" o
+                  = Some (`Assoc [ ("PATH", `String "/bin"); (Panes.editor_cmd_env, `String "ed -p '*'") ]));
+               check "edit float: a fixed script, the file as its argument"
+                 (List.assoc_opt "command" o
+                  = Some (`List [ `String "sh"; `String "-c"; `String ("exec $" ^ Panes.editor_cmd_env ^ " \"$1\"");
+                                  `String "sh"; `String "/h/edit/1-a/p.md" ]))
+           | _ -> check "edit float options" false)
+       | _ -> check "edit float layout" false)
    | _ -> check "edit float args" false);
-  bash_n "edit pane script"
-    (Panes.pane_script ~keep:false ~jobid:"42" ~instance:"i" ~nonce:"n" ~label:None ~command:(Some "vi 'a b'") ());
   check "deadline" (match req (r {|"verb":"ls","deadline":5|}) with Ok e -> e.deadline = Some 5. | _ -> false);
   check "needs v" (is_err {|{"id":"1-2","verb":"ls"}|});
   check "other version" (is_err {|{"v":2,"id":"1-2","verb":"ls"}|});
@@ -472,7 +491,7 @@ let test_panes () =
   (* Policy and staging. *)
   let p = policy () in
   let a = p.agent in
-  let on = { p with apptainer = { p.apptainer with panes = { Policy.enable = true; max_panes = 3 } } } in
+  let on = { p with apptainer = { p.apptainer with panes = { Policy.no_panes with enable = true; max_panes = 3 } } } in
   check "instructions when on" (contains "corral-pane" (Render.instructions ~backend:Render.Apptainer ~agent:a on));
   check "not when off" (not (contains "corral-pane" (Render.instructions ~backend:Render.Apptainer ~agent:a p)));
   check "not in the microVM" (not (contains "corral-pane" (Render.instructions ~agent:a on)));
@@ -502,7 +521,7 @@ let test_panes () =
   check "codex hooks merged by init" (contains "/etc/corral/codex-hooks.json" init && contains "jq -s" init);
   check "policy JSON round trip"
     (match Policy.of_json (Policy.to_json on) with
-     | Ok p' -> p'.apptainer.panes = { Policy.enable = true; max_panes = 3 }
+     | Ok p' -> p'.apptainer.panes = { Policy.no_panes with enable = true; max_panes = 3 }
      | Error _ -> false)
 
 (* Slurm from the cage (docs/dev/slurm.md). *)

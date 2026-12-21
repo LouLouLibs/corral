@@ -91,7 +91,7 @@ type image_store = {
 let no_image_store =
   { s_url = None; s_endpoint = None; s_name = None; s_id = None; s_credentials = None }
 
-type panes = { enable : bool; max_panes : int }
+type panes = { enable : bool; max_panes : int; editor : string; editor_env : string list }
 
 type submit = {
   sub_enable : bool;
@@ -121,7 +121,7 @@ let no_submit =
     sub_max_cpu_hours = 0.; sub_cpu_hours_window = "24:00:00"; sub_ask_cpus = 0; sub_ask_tasks = 0;
     sub_ask_cpu_hours = 0.; sub_ask_mem = "" }
 
-let no_panes = { enable = false; max_panes = 8 }
+let no_panes = { enable = false; max_panes = 8; editor = ""; editor_env = [] }
 
 type apptainer = {
   image : string option;
@@ -529,7 +529,9 @@ let parse_image_store j =
 
 let parse_panes j =
   { enable = in_field_or "enable" false must_bool j;
-    max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j }
+    max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j;
+    editor = in_field_or "editor" "" must_string j;
+    editor_env = in_field_or "editorEnv" [] string_list j }
 
 let parse_submit j =
   let nonneg k d =
@@ -948,7 +950,10 @@ let json_of_apptainer (a : apptainer) =
                  "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
            a.binds);
       "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
-      "panes", `Assoc [ "enable", `Bool a.panes.enable; "maxPanes", `Int a.panes.max_panes ];
+      "panes",
+      `Assoc
+        [ "enable", `Bool a.panes.enable; "maxPanes", `Int a.panes.max_panes; "editor", `String a.panes.editor;
+          "editorEnv", `List (List.map (fun v -> `String v) a.panes.editor_env) ];
       "build",
       (let b = a.build in
        `Assoc
