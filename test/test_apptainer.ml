@@ -241,21 +241,21 @@ let test_panes () =
    | _ -> check "float: rex api call session.new_layer" false);
   (* An editor: a focused float, no shell after the command. *)
   check "edit"
-    (got (r {|"verb":"edit","from":"block:7","command":"hx /tmp/x"|})
-     = Ok ("1-2", Panes.Edit { from = Some "block:7"; bounds = Panes.edit_bounds; command = "hx /tmp/x" }));
+    (got (r {|"verb":"edit","from":"block:7","command":"vi /tmp/x"|})
+     = Ok ("1-2", Panes.Edit { from = Some "block:7"; bounds = Panes.edit_bounds; command = "vi /tmp/x" }));
   check "edit needs a command" (is_err (r {|"verb":"edit"|}));
-  check "edit: bounds checked" (is_err (r {|"verb":"edit","command":"hx","bounds":[0.5,0,0.6,1]|}));
+  check "edit: bounds checked" (is_err (r {|"verb":"edit","command":"vi","bounds":[0.5,0,0.6,1]|}));
   check "check" (got (r {|"verb":"check","target":"block:7"|}) = Ok ("1-2", Panes.Check { target = "block:7" }));
   (match
      Panes.float_args ~keep:false ~focus:true ~jobid:"42" ~instance:"i" ~nonce:"n" ~session:"session:9" ~window:None
-       ~label:None ~bounds:Panes.edit_bounds ~command:(Some "cd /tmp && exec hx /tmp/x") ()
+       ~label:None ~bounds:Panes.edit_bounds ~command:(Some "cd /tmp && exec vi /tmp/x") ()
    with
    | [ _; _; _; js ] ->
        check "edit float: focused" (contains {|"focus":true|} js);
        check "edit float: no shell after the editor" (not (contains "exec /bin/bash -l" js))
    | _ -> check "edit float args" false);
   bash_n "edit pane script"
-    (Panes.pane_script ~keep:false ~jobid:"42" ~instance:"i" ~nonce:"n" ~label:None ~command:(Some "hx 'a b'") ());
+    (Panes.pane_script ~keep:false ~jobid:"42" ~instance:"i" ~nonce:"n" ~label:None ~command:(Some "vi 'a b'") ());
   check "deadline" (match req (r {|"verb":"ls","deadline":5|}) with Ok e -> e.deadline = Some 5. | _ -> false);
   check "needs v" (is_err {|{"id":"1-2","verb":"ls"}|});
   check "other version" (is_err {|{"v":2,"id":"1-2","verb":"ls"}|});
