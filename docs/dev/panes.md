@@ -170,6 +170,8 @@ Version 1 verbs:
 | `key` | `target`, `keys[]` | `rex send-key -b ID -- KEY…` |
 | `read` | `target`, `lines?` | `rex capture` |
 | `close` | `target` | `rex block close` |
+| `edit` | `command`, `from?`, `bounds?` (default `[0.17, 0.08, 0.66, 0.84]`) | a float as `open` makes, but focused and running only `bash -l -c command` (no shell after it, so it closes when the editor quits); once it has closed, the broker focuses `from` again; returns its id |
+| `check` | `target` | `{open: bool}`: whether rex still has a pane this broker opened (`rex block inspect`, exit 3 = gone); a gone pane is forgotten, and an `edit` pane hands the focus back |
 
 Rules:
 
@@ -203,6 +205,16 @@ Floats use rex's API: `rex api call session.new_layer` with a
 (`rex block inspect`). The broker treats a float like any other pane: same
 nonce, same checks; `close` closes its block, and the empty layer goes
 with it.
+
+`corral-pane edit FILE…` is the cage's `$VISUAL` (through the one-word
+`corral-edit`), for Ctrl-G in Claude and Codex. It sends `edit` with
+`cd $PWD && exec $EDITOR FILE…` from `$CORRAL_PANE`, polls `check` every
+0.4 s until the float is gone, and exits 0 (both harnesses drop the edit
+on a non-zero exit). No broker, no `$CORRAL_PANE` or a refused `edit`:
+`exec $EDITOR` in place. The float joins the same instance, so `/tmp`
+files the harness wrote are there. `prune` asks `rex block inspect` about
+a pane missing from the home session's list before forgetting it, so a
+float over a shell in another rex session is not dropped early.
 
 ## Trust boundary
 

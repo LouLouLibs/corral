@@ -212,7 +212,7 @@ let test_panes () =
   check "bounds: positive size" (is_err (r {|"verb":"open","place":"float","bounds":[0.1,0.1,0,0.5]|}));
   (let fa =
      Panes.float_args ~jobid:"42" ~instance:"corral-h" ~nonce:"abc123" ~session:"session:9"
-       ~window:(Some "window:3") ~label:(Some "rev") ~bounds:(0.1, 0.2, 0.5, 0.6) ~command:(Some "claude")
+       ~window:(Some "window:3") ~label:(Some "rev") ~bounds:(0.1, 0.2, 0.5, 0.6) ~command:(Some "claude") ()
    in
    match fa with
    | [ "api"; "call"; "session.new_layer"; js ] ->
@@ -239,6 +239,23 @@ let test_panes () =
        check "float: same program as a split, with its nonce"
          (contains "exec srun --overlap --jobid '42'" script && contains "'CORRAL_PANE_NONCE=abc123'" script)
    | _ -> check "float: rex api call session.new_layer" false);
+  (* An editor: a focused float, no shell after the command. *)
+  check "edit"
+    (got (r {|"verb":"edit","from":"block:7","command":"hx /tmp/x"|})
+     = Ok ("1-2", Panes.Edit { from = Some "block:7"; bounds = Panes.edit_bounds; command = "hx /tmp/x" }));
+  check "edit needs a command" (is_err (r {|"verb":"edit"|}));
+  check "edit: bounds checked" (is_err (r {|"verb":"edit","command":"hx","bounds":[0.5,0,0.6,1]|}));
+  check "check" (got (r {|"verb":"check","target":"block:7"|}) = Ok ("1-2", Panes.Check { target = "block:7" }));
+  (match
+     Panes.float_args ~keep:false ~focus:true ~jobid:"42" ~instance:"i" ~nonce:"n" ~session:"session:9" ~window:None
+       ~label:None ~bounds:Panes.edit_bounds ~command:(Some "cd /tmp && exec hx /tmp/x") ()
+   with
+   | [ _; _; _; js ] ->
+       check "edit float: focused" (contains {|"focus":true|} js);
+       check "edit float: no shell after the editor" (not (contains "exec /bin/bash -l" js))
+   | _ -> check "edit float args" false);
+  bash_n "edit pane script"
+    (Panes.pane_script ~keep:false ~jobid:"42" ~instance:"i" ~nonce:"n" ~label:None ~command:(Some "hx 'a b'") ());
   check "deadline" (match req (r {|"verb":"ls","deadline":5|}) with Ok e -> e.deadline = Some 5. | _ -> false);
   check "needs v" (is_err {|{"id":"1-2","verb":"ls"}|});
   check "other version" (is_err {|{"v":2,"id":"1-2","verb":"ls"}|});
@@ -372,6 +389,17 @@ let test_panes () =
          for the script's #! line. *)
       ("bash" :: client :: args)
   in
+  (* edit with no pane broker: $EDITOR right here, on the file. *)
+  (let ed = Filename.concat dir "fake-editor" and f = Filename.concat dir "msg.md" in
+   Util.write_file ~perm:0o755 ed "#!/bin/sh\necho edited > \"$1\"\n";
+   Util.write_file f "";
+   let code, _ =
+     run_capture
+       ~env:[| "CORRAL_PANES_DIR=" ^ Filename.concat dir "no-panes"; "CORRAL_PANE=block:1";
+               "CORRAL_EDITOR=" ^ ed; "PATH=" ^ Sys.getenv "PATH" |]
+       [ "bash"; client; "edit"; f ]
+   in
+   check "edit: no broker, the editor in place" (code = 0 && Util.read_file f = "edited\n"));
   ignore (as_ "a1" ~label:"main" ~pane:"block:1" ~stdin:"{}" [ "hook"; "claude"; "session-start" ]);
   ignore (as_ "a2" ~label:"rev" ~pane:"block:2" ~stdin:"{}" [ "hook"; "codex"; "session-start" ]);
   let _, agents = as_ "a1" [ "agents" ] in

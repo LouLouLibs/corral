@@ -202,6 +202,9 @@ let profile ?(extra_env = []) (p : Policy.t) =
   (* The agent bus address: the rex pane, else this shell. *)
   if p.apptainer.panes.enable then
     add "export CORRAL_AGENT=\"${CORRAL_AGENT:-a$RANDOM$RANDOM$RANDOM}\"\n";
+  (* Ctrl-G in claude and codex: the editor in a rex float (corral-pane
+     edit). Before env, so a policy's VISUAL wins. *)
+  if p.apptainer.panes.enable then add (Printf.sprintf "export VISUAL=%s/corral-edit\n" bin_dir);
   add (Printf.sprintf "export GIT_CONFIG_SYSTEM=%s/gitconfig\n" etc);
   if fenced p then begin
     let url = Printf.sprintf "http://127.0.0.1:%d" proxy_port in

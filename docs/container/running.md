@@ -194,6 +194,7 @@ corral-pane ls                                   # the panes corral-pane opened
 corral-pane read tests -n 40                     # a pane's screen
 corral-pane send tests --enter "make check"      # type into it (key: press keys)
 corral-pane close tests
+corral-pane edit notes.md                        # $EDITOR in a float; returns when it quits
 
 corral-pane agents                               # claude/codex sessions in this cage
 corral-pane msg rev "review /work/src/foo.jl"    # a message to an agent, by label or id
@@ -212,6 +213,12 @@ corral-pane inbox                                # your unread messages
   pane's `srun`; never into your own shell panes (they can fall back to a
   host shell). Your panes can still be split (`open` from them, or
   `--from <block id>`).
+- **Ctrl-G opens the editor in a float.** With panes on, the cage's
+  `$VISUAL` is `corral-edit` (`corral-pane edit`): Ctrl-G in Claude or
+  Codex opens `$EDITOR` (`CORRAL_EDITOR` wins) in a focused float over
+  your pane, waits for it to quit, and gives the focus back. Outside rex,
+  or with no broker, the editor runs in place. A policy `env.VISUAL`
+  replaces it.
 - **Several shells:** run `corral apptainer ... shell` in as many rex panes
   as you like; there is one broker per session, and `open` from any of them
   splits that pane.

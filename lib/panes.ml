@@ -90,6 +90,7 @@ let max_age = 60.
 type place = Right | Below | Tab | Float of (float * float * float * float)
 
 let default_bounds = (0.1, 0.1, 0.8, 0.8)
+let edit_bounds = (0.17, 0.08, 0.66, 0.84)
 
 let bounds_ok (x, y, w, h) =
   let e = 1e-9 in
@@ -102,6 +103,8 @@ type request =
   | Key of { target : string; keys : string list }
   | Read of { target : string; lines : int option }
   | Close of { target : string }
+  | Edit of { from : string option; bounds : float * float * float * float; command : string }
+  | Check of { target : string }
 
 type envelope = { id : string; deadline : float option; request : request }
 
@@ -134,6 +137,16 @@ let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
     | Some _ -> Error "target: a pane id or label"
     | None -> Error "target missing"
   in
+  let bounds () =
+    let num = function `Int i -> Some (float_of_int i) | `Float f -> Some f | _ -> None in
+    match field "bounds" with
+    | None | Some `Null -> Ok None
+    | Some (`List [ a; b; c; d ]) -> (
+        match (num a, num b, num c, num d) with
+        | Some x, Some y, Some w, Some h when bounds_ok (x, y, w, h) -> Ok (Some (x, y, w, h))
+        | _ -> Error "bounds: x, y, w, h as fractions of the window, inside it")
+    | Some _ -> Error "bounds: [x, y, w, h]"
+  in
   let* () =
     match field "v" with
     | Some (`Int v) when v = version -> Ok ()
@@ -155,14 +168,9 @@ let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
           | Some "below" -> Ok Below
           | Some "tab" -> Ok Tab
           | Some "float" -> (
-              let num = function `Int i -> Some (float_of_int i) | `Float f -> Some f | _ -> None in
-              match field "bounds" with
-              | None | Some `Null -> Ok (Float default_bounds)
-              | Some (`List [ a; b; c; d ]) -> (
-                  match (num a, num b, num c, num d) with
-                  | Some x, Some y, Some w, Some h when bounds_ok (x, y, w, h) -> Ok (Float (x, y, w, h))
-                  | _ -> Error "bounds: x, y, w, h as fractions of the window, inside it")
-              | Some _ -> Error "bounds: [x, y, w, h]")
+              match bounds () with
+              | Ok b -> Ok (Float (Option.value b ~default:default_bounds))
+              | Error e -> Error e)
           | Some p -> Error ("place: right, below, tab or float, not " ^ p)
         in
         let* command =
@@ -205,6 +213,16 @@ let request_of_json (j : Yojson.Safe.t) : (envelope, string) result =
     | Some "close" ->
         let* target = target () in
         Ok (Close { target })
+    | Some "edit" -> (
+        let* from = name "from" "from" in
+        let* bounds = bounds () in
+        match str "command" with
+        | Some c when c <> "" && String.length c <= max_command && not (String.contains c '\000') ->
+            Ok (Edit { from; bounds = Option.value bounds ~default:edit_bounds; command = c })
+        | _ -> Error "command: one to 4096 bytes, no NUL")
+    | Some "check" ->
+        let* target = target () in
+        Ok (Check { target })
     | Some v -> Error ("unknown verb " ^ v)
     | None -> Error "verb missing"
   in
@@ -229,11 +247,12 @@ let nonce_env = "CORRAL_PANE_NONCE"
    pane id ($REX_BLOCK, which rex sets) and label. The nonce rides in the
    srun's own argv, where the broker checks it. Run with --shell=none, so
    the pane closes when the srun ends. *)
-let pane_script ~jobid ~instance ~nonce ~label ~command =
+let pane_script ?(keep = true) ~jobid ~instance ~nonce ~label ~command () =
   let inner =
     match command with
     | None -> "/bin/bash -l"
-    | Some c -> "/bin/bash -l -c " ^ q (c ^ "\nexec /bin/bash -l")
+    | Some c when keep -> "/bin/bash -l -c " ^ q (c ^ "\nexec /bin/bash -l")
+    | Some c -> "/bin/bash -l -c " ^ q c
   in
   Printf.sprintf
     "exec srun --overlap --jobid %s --pty apptainer exec --cleanenv \
@@ -256,24 +275,25 @@ let open_args ~jobid ~instance ~nonce ~anchor ~session ~label ~place ~command =
   where
   @ [ "--focus=false"; "--shell=none"; "--json" ]
   @ (match label with Some l -> [ "--label"; l ] | None -> [])
-  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]
+  @ [ "--"; "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command () ]
 
 (* rex argv for a float: session.new_layer in [window] of [session] (no
    window: the session's active one). The same program as a split. *)
-let float_args ~jobid ~instance ~nonce ~session ~window ~label ~bounds:(x, y, w, h) ~command =
+let float_args ?(keep = true) ?(focus = false) ~jobid ~instance ~nonce ~session ~window ~label ~bounds:(x, y, w, h)
+    ~command () =
   let block =
     [ "flavor", `String "com.superlogical.terminal.shell";
       "options",
       `Assoc
         [ "shell", `String "none";
-          "command", `List (List.map (fun s -> `String s) [ "sh"; "-c"; pane_script ~jobid ~instance ~nonce ~label ~command ]) ] ]
+          "command", `List (List.map (fun s -> `String s) [ "sh"; "-c"; pane_script ~keep ~jobid ~instance ~nonce ~label ~command () ]) ] ]
     @ match label with Some l -> [ "label", `String l ] | None -> []
   in
   let args =
     `Assoc
       ([ "session_id", `String session;
          "bounds", `List [ `Float x; `Float y; `Float w; `Float h ];
-         "focus", `Bool false;
+         "focus", `Bool focus;
          "layout", `Assoc [ "block", `Assoc block ] ]
       @ match window with Some w -> [ "window_id", `String w ] | None -> [])
   in
@@ -418,9 +438,23 @@ let foreground_argv ~block =
           | None -> Ok [])
       | _ -> Ok [])
 
+(* Whether rex still has [block]: `rex block inspect` exits 3 for a
+   block it does not know. *)
+let block_exists block =
+  match
+    Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"timeout"
+      ~args:[| "timeout"; string_of_int rex_timeout; "rex"; "--autostart=false"; "block"; "inspect"; block; "--json" |]
+      ()
+  with
+  | Unix.WEXITED 0, _ -> `Yes
+  | Unix.WEXITED 3, _ -> `No
+  | _ -> `Unknown
+
 (* --- broker state (host only) ----------------------------------------------------------- *)
 
-type pane = { pid : string; label : string; nonce : string; created : float }
+(* [back]: the pane to focus again once this one closes (an editor
+   float), "" for none. *)
+type pane = { pid : string; label : string; nonce : string; created : float; back : string }
 
 let state_to_json panes =
   `Assoc
@@ -431,7 +465,7 @@ let state_to_json panes =
            (fun p ->
              `Assoc
                [ "id", `String p.pid; "label", `String p.label; "nonce", `String p.nonce;
-                 "created", `Float p.created ])
+                 "created", `Float p.created; "back", `String p.back ])
            panes) ]
 
 let state_of_json j =
@@ -442,7 +476,8 @@ let state_of_json j =
           match (assoc "id" p, assoc "label" p, assoc "nonce" p) with
           | Some (`String pid), Some (`String label), Some (`String nonce) when is_name pid ->
               let created = match assoc "created" p with Some (`Float f) -> f | _ -> 0. in
-              Some { pid; label; nonce; created }
+              let back = match assoc "back" p with Some (`String b) when is_name b -> b | _ -> "" in
+              Some { pid; label; nonce; created; back }
           | _ -> None)
         ps
   | _ -> []
@@ -574,13 +609,23 @@ let broker (c : config) =
     Unix.rename tmp (state_file ~s)
   in
   save ();
+  (* A pane that has closed: forget it, and hand the focus back to the
+     pane it was opened from (only focus: nothing is typed there). *)
+  let gone p =
+    panes := List.filter (fun x -> x.pid <> p.pid) !panes;
+    save ();
+    log "closed %s" p.pid;
+    if p.back <> "" then ignore (rex [ "focus"; p.back ])
+  in
+  (* Panes in the home session that rex no longer has. Panes elsewhere
+     (a float over a shell in another session) are asked one by one. *)
   let prune () =
     match live_blocks ~session with
     | None -> ()
     | Some live ->
-        let before = List.length !panes in
-        panes := List.filter (fun p -> List.mem p.pid live) !panes;
-        if List.length !panes <> before then save ()
+        List.iter
+          (fun p -> if (not (List.mem p.pid live)) && block_exists p.pid = `No then gone p)
+          !panes
   in
   let find t =
     match List.find_opt (fun p -> p.pid = t) !panes with
@@ -601,12 +646,7 @@ let broker (c : config) =
         | `No -> reply_err ~id Not_ours ("pane " ^ p.pid ^ " is no longer a shell in this cage")
         | `Unknown -> reply_err ~id Rex "rex did not answer")
   in
-  let handle ~id = function
-    | List ->
-        prune ();
-        reply_ok ~id
-          [ "panes", `List (List.map (fun p -> `Assoc [ "id", `String p.pid; "label", `String p.label ]) !panes) ]
-    | Open { label; place; from; command } -> (
+  let open_pane ~id ?(keep = true) ?(focus = false) ?(back = false) ~label ~place ~from ~command () =
         prune ();
         if List.length !panes >= c.max_panes then
           reply_err ~id Limit (Printf.sprintf "at most %d panes (apptainer.panes.maxPanes)" c.max_panes)
@@ -657,8 +697,8 @@ let broker (c : config) =
                           | _ -> (sid, None))
                       | _ -> (session, None)
                     in
-                    float_args ~jobid:c.jobid ~instance:c.instance ~nonce ~session ~window ~label
-                      ~bounds:(x, y, w, h) ~command
+                    float_args ~keep ~focus ~jobid:c.jobid ~instance:c.instance ~nonce ~session ~window ~label
+                      ~bounds:(x, y, w, h) ~command ()
                 | _ -> open_args ~jobid:c.jobid ~instance:c.instance ~nonce ~anchor ~session ~label ~place ~command
               in
               match rex_json args with
@@ -666,12 +706,32 @@ let broker (c : config) =
                   match assoc "block_ids" j with
                   | Some (`List (`String pid :: _)) when is_name pid ->
                       let label = Option.value label ~default:"" in
-                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday () } ];
+                      let back = if back then Option.value from ~default:c.home_pane else "" in
+                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday (); back } ];
                       save ();
                       log "opened %s %s" pid label;
                       reply_ok ~id [ "pane", `String pid; "label", `String label ]
                   | _ -> reply_err ~id Rex "rex gave no pane id")
-              | Error e -> reply_err ~id Rex e))
+              | Error e -> reply_err ~id Rex e)
+  in
+  let handle ~id = function
+    | List ->
+        prune ();
+        reply_ok ~id
+          [ "panes", `List (List.map (fun p -> `Assoc [ "id", `String p.pid; "label", `String p.label ]) !panes) ]
+    | Open { label; place; from; command } -> open_pane ~id ~label ~place ~from ~command ()
+    | Edit { from; bounds; command } ->
+        open_pane ~id ~keep:false ~focus:true ~back:true ~label:None ~place:(Float bounds) ~from ~command:(Some command) ()
+    | Check { target } -> (
+        match List.find_opt (fun p -> p.pid = target) !panes with
+        | None -> reply_ok ~id [ "open", `Bool false ]
+        | Some p -> (
+            match block_exists p.pid with
+            | `Yes -> reply_ok ~id [ "open", `Bool true ]
+            | `Unknown -> reply_err ~id Rex "rex did not answer"
+            | `No ->
+                gone p;
+                reply_ok ~id [ "open", `Bool false ]))
     | Send { target; text; submit } ->
         guarded ~id target (fun p ->
             match rex (send_args ~block:p.pid ~text) with
@@ -862,6 +922,10 @@ Panes (each a new login shell in this cage, at /work, shown in rex):
                                   type TEXT into P (--enter: then press Enter)
   corral-pane key P KEY...        press keys: enter, ctrl+c, escape, up, ...
   corral-pane close P
+  corral-pane edit FILE...        $EDITOR on FILE in a float over your pane,
+                                  focused; returns once it quits (the cage's
+                                  $VISUAL, for Ctrl-G in claude and codex).
+                                  Not in rex: $EDITOR right here.
 
 Messages (between agents running claude or codex anywhere in this cage):
   corral-pane agents              agents on the bus (id, label, harness,
@@ -1024,6 +1088,29 @@ case "$verb" in
     t=$1; shift; n=0
     [ "${1:-}" = -n ] && n=${2:-0}
     call "$(jq -nc --arg t "$t" --argjson n "$n" '{verb:"read",target:$t,lines:$n}')" | jq -r '.text' ;;
+  edit)
+    # $EDITOR in a float; no broker or no pane of ours: right here.
+    ed=${CORRAL_EDITOR:-${EDITOR:-vi}}
+    case "$ed" in *corral-edit*|*corral-pane*) ed=vi ;; esac
+    [ -n "${CORRAL_PANE:-}" ] && [ -d "$PANES/req" ] || exec $ed "$@"
+    t=$(cat "$PANES/rep/.alive" 2>/dev/null || echo 0)
+    [ $(( $(date +%s) - ${t%%.*} )) -lt 60 ] || exec $ed "$@"
+    cmd="cd $(printf %q "$PWD") && exec $ed"
+    for a in "$@"; do cmd+=" $(printf %q "$a")"; done
+    pane=$(call "$(jq -nc --arg f "$CORRAL_PANE" --arg c "$cmd" '{verb:"edit",from:$f,command:$c}')" 2>/dev/null \
+             | jq -r '.pane // empty')
+    [ -n "$pane" ] || exec $ed "$@"
+    # Until the float has closed. Success either way: claude and codex
+    # drop the edit on a non-zero exit.
+    fails=0
+    while sleep 0.4; do
+      if o=$(call "$(jq -nc --arg t "$pane" '{verb:"check",target:$t}')" 2>/dev/null); then
+        fails=0; [ "$(jq -r '.open' <<<"$o")" = true ] || break
+      else
+        fails=$((fails + 1)); [ $fails -lt 10 ] || break
+      fi
+    done
+    exit 0 ;;
   close)
     [ $# -eq 1 ] || { usage; exit 2; }
     call "$(jq -nc --arg t "$1" '{verb:"close",target:$t}')" >/dev/null ;;
@@ -1055,6 +1142,13 @@ case "$verb" in
   *) usage; exit 2 ;;
 esac
 |}
+
+(* $VISUAL in a cage with panes: one word, for tools that do not split it. *)
+let edit_name = "corral-edit"
+
+let edit_script =
+  "#!/bin/bash\n# corral-edit: $VISUAL in this cage; see corral-pane --help (edit).\nexec "
+  ^ Apptainer.bin_dir ^ "/" ^ client_name ^ " edit \"$@\"\n"
 
 (* --- hook installation ------------------------------------------------------------------------- *)
 

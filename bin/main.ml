@@ -841,6 +841,7 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   (* The agent bus and rex panes (docs/dev/panes.md). *)
   if p.apptainer.panes.enable then begin
     Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.client_name) Panes.client_script;
+    Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.edit_name) Panes.edit_script;
     Util.write_file ~perm:0o644 (etc_dir ^ "/claude-settings.json") Panes.claude_settings;
     Util.write_file ~perm:0o644 (etc_dir ^ "/codex-hooks.json") Panes.codex_hooks;
     (* Host dirs for the mailbox and bus mounts, and their mount points

@@ -42,6 +42,11 @@ val host_dirs : s:string -> string list
 
 val client_name : string
 
+val edit_name : string
+(** [corral-edit], the cage's [$VISUAL] when panes are on. *)
+
+val edit_script : string
+
 (** {1 Requests} *)
 
 val is_name : ?max:int -> string -> bool
@@ -59,6 +64,7 @@ type place = Right | Below | Tab | Float of (float * float * float * float)
     as fractions of it. *)
 
 val default_bounds : float * float * float * float
+val edit_bounds : float * float * float * float
 val bounds_ok : float * float * float * float -> bool
 
 type request =
@@ -68,6 +74,11 @@ type request =
   | Key of { target : string; keys : string list }
   | Read of { target : string; lines : int option }
   | Close of { target : string }
+  | Edit of { from : string option; bounds : float * float * float * float; command : string }
+      (** A focused float running only [command] (no shell after it), which
+          hands the focus back to [from] when it closes: an editor. *)
+  | Check of { target : string }
+      (** Whether a pane opened here is still open. *)
 
 type envelope = { id : string; deadline : float option; request : request }
 
@@ -86,7 +97,9 @@ val reply_err : id:string -> code -> string -> string
 val nonce_env : string
 
 val pane_script :
-  jobid:string -> instance:string -> nonce:string -> label:string option -> command:string option -> string
+  ?keep:bool ->
+  jobid:string -> instance:string -> nonce:string -> label:string option -> command:string option -> unit -> string
+(** [keep] (default true): a login shell stays after [command]. *)
 
 val open_args :
   jobid:string ->
@@ -100,6 +113,8 @@ val open_args :
   string list
 
 val float_args :
+  ?keep:bool ->
+  ?focus:bool ->
   jobid:string ->
   instance:string ->
   nonce:string ->
@@ -108,6 +123,7 @@ val float_args :
   label:string option ->
   bounds:float * float * float * float ->
   command:string option ->
+  unit ->
   string list
 (** [rex api call session.new_layer ARGS], running the same program as a
     split. *)
