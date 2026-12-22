@@ -73,8 +73,10 @@ corral apptainer --policy envs/vm/apptainer.ncl build --submit "--cpus-per-task=
 `build` writes the policy's JSON to `<stateDir>/apptainer/image-build/`,
 runs `nix build --impure` of `mkImage` with `$CORRAL_IMAGE_POLICY_JSON` pointing
 at it, turns the archive into a SIF on node-local disk, starts it once, and
-renames it over `apptainer.image` (a running session keeps the file it has
-open). If the image's manifest already covers the policy, it does nothing;
+renames it over `apptainer.image`. The image it replaces stays beside it as
+`<image>.prev`, a hard link, until the next install: a running session keeps
+reading the old file, also from another node on NFS, where a rename alone
+would leave it with a bus error. If the image's manifest already covers the policy, it does nothing;
 `--force` rebuilds anyway (say, after a site overlay changed a package).
 
 `--submit` takes the job's sbatch options as one string, as you would type
@@ -165,7 +167,7 @@ corral apptainer --policy envs/vm/apptainer.ncl push          # record and uploa
 Before `--submit` and `--attach-to`, corral reads `latest.json` (or the
 pinned `id`). If the image on disk is missing, or is a different build, it
 downloads that build next to the image, checks its sha256 and renames it
-into place. A scratch purge therefore costs one download instead of a
+into place, keeping the old one as `<image>.prev`. A scratch purge therefore costs one download instead of a
 rebuild. When the store cannot be read, the session starts from the image
 on disk, with a warning. To roll back, pin `store.id`, or run `pull ID` as
 a one-off.
