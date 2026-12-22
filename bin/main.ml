@@ -1782,6 +1782,28 @@ let do_apptainer args =
       print_string
         (Apptainer.job_script ~is_file ~corral:(self_path ()) (Apptainer.with_host_configs ~home p) (opts ()))
   | `Submit ->
+      (* The session already has a job queued or running: a second one
+         would share its home and session files. Ask first; without a
+         terminal to ask on, refuse. *)
+      (match Option.map String.trim (Util.read_file_opt (s ^ "/job.id")) with
+       | Some id when id <> "" && id <> "none" -> (
+           match
+             Util.subprocess_capture_stdout ~stdin_dev_null:true ~stderr_dev_null:true ~prog:"squeue"
+               ~args:[| "squeue"; "-h"; "-j"; id; "-o"; "%T %N" |] ()
+           with
+           | Unix.WEXITED 0, out when Resume.is_live_state (List.hd (String.split_on_char ' ' (String.trim out))) ->
+               let st = String.trim out in
+               Util.log_warn "session %s already has job %s (%s)" (Option.value !session ~default:"default") id st;
+               Util.log_warn "  into it:  %s" shell_hint;
+               if not (Unix.isatty Unix.stdin) then (
+                 Util.log_error "not submitting a second job; scancel %s first" id;
+                 exit 1);
+               prerr_string "Submit a second job for this session anyway? [y/N] ";
+               flush stderr;
+               let answer = try String.lowercase_ascii (String.trim (input_line stdin)) with End_of_file -> "" in
+               if answer <> "y" && answer <> "yes" then (Util.log_info "not submitted"; exit 0)
+           | _ | (exception _) -> ())
+       | _ -> ());
       check_image ();
       let job = stage_apptainer ~extra_env ~source:(Resolver.Override path) (Boot.prepare_host_paths p) (opts ()) in
       register_cage ();
