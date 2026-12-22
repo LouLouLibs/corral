@@ -1123,14 +1123,25 @@ let test_resume () =
        check "codex id" (x.Resume.id = x1 && x.cwd = Some "/work/with space");
        check "codex resume" (Resume.resume_command x = "codex resume " ^ x1)
    | _ -> failwith "unexpected sessions");
-  let lines =
-    Resume.note ~restart:"corral apptainer --policy /p.ncl --submit" ~dirs:[ "/work/b"; "/work/a" ] ~sessions:ss
+  let items =
+    Resume.note ~restart:[ "corral apptainer --policy /p.ncl --submit" ] ~dirs:[ "/work/b"; "/work/a" ] ~sessions:ss
   in
+  let lines = Resume.box ~title:"job 7 has ended: TIMEOUT" items in
   let all = String.concat "\n" lines in
-  check "note: restart" (contains "restart:  corral apptainer --policy /p.ncl --submit" all);
-  check "note: where" (contains "you were in:  /work/b" all);
+  check "note: restart" (contains "corral apptainer --policy /p.ncl --submit" all);
+  check "note: where" (contains "│    /work/b" all && contains "you were in" all);
   check "note: claude line" (contains ("cd /work/x && claude --resume " ^ c1) all);
   check "note: codex line quoted" (contains "cd '/work/with space' && codex resume" all);
+  check "box: title in the top edge" (contains "╭─ job 7 has ended: TIMEOUT ─" (List.hd lines));
+  (* Closed: every line as wide as the top, right edge drawn. *)
+  let w = Resume.cols (List.hd lines) in
+  check "box: closed, even widths" (List.for_all (fun l -> Resume.cols l = w) lines);
+  check "box: right edge" (List.for_all (fun l -> let n = String.length l in n >= 3 && String.sub l (n - 3) 3 <> " ") lines);
+  (* Narrower terminal: open on the right, nothing cut. *)
+  let narrow = Resume.box ~width:40 ~title:"job 7 has ended: TIMEOUT" items in
+  check "box: open when narrow" (not (contains "╮" (String.concat "" narrow)));
+  check "box: nothing cut" (contains ("claude --resume " ^ c1) (String.concat "\n" narrow));
+  check "box: rules fit" (Resume.cols (List.hd narrow) <= 40 && Resume.cols (List.nth narrow (List.length narrow - 1)) <= 40);
   ignore (Sys.command ("rm -rf " ^ Filename.quote home));
   (* init.sh: forgets the last job's shells, and the profile hook
      comes after ~/.bashrc inside the heredoc. *)

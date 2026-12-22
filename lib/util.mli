@@ -65,6 +65,10 @@ val subprocess_capture_stdout :
     [log_info] = cyan tag; [log_warn] = yellow tag + yellow body;
     [log_error] = red tag + red body; [log_phase] = cyan tag + bold body
     prefixed with a ▶ glyph, for the ordered launch milestones. *)
+val ansi : string -> string -> string
+(** [ansi codes s]: [s] in SGR [codes] when stderr is a color terminal
+    (and NO_COLOR is unset), else [s] unchanged. *)
+
 val log_info : ?name:string -> ('a, unit, string, unit) format4 -> 'a
 val log_warn : ?name:string -> ('a, unit, string, unit) format4 -> 'a
 val log_error : ?name:string -> ('a, unit, string, unit) format4 -> 'a

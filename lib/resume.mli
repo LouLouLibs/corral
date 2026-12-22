@@ -39,5 +39,18 @@ val agent_sessions :
 
 val resume_command : agent_session -> string
 
-val note : restart:string -> dirs:string list -> sessions:agent_session list -> string list
-(** The lines to print, each without the logger's prefix. *)
+type item = Head of string | Text of string
+
+val note : restart:string list -> dirs:string list -> sessions:agent_session list -> item list
+(** What to print: a section each for the restart command, the
+    directories the shells were in and the agents to resume. *)
+
+val cols : string -> int
+(** Columns a string takes in a terminal (UTF-8 code points). *)
+
+val box :
+  ?width:int -> ?border:(string -> string) -> ?head:(string -> string) -> title:string -> item list -> string list
+(** [items] drawn in a rounded box with [title] in its top edge.
+    When the box is wider than [width] its right side stays open,
+    so no line is cut. [border] and [head] paint the frame and the
+    headings (the title too); widths are measured before painting. *)

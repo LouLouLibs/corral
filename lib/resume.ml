@@ -234,20 +234,59 @@ let clock t =
   let tm = Unix.localtime t in
   Printf.sprintf "%02d:%02d" tm.Unix.tm_hour tm.Unix.tm_min
 
-(* The note's lines, without the "corral:" prefix the logger adds. *)
+(* The note: sections, each a heading and its lines. *)
+type item = Head of string | Text of string
+
 let note ~restart ~dirs ~sessions =
-  [ "  restart:  " ^ restart ]
-  @ (match dirs with
-     | [] -> []
-     | d :: rest ->
-         ("  you were in:  " ^ d)
-         :: List.map (fun d -> "                " ^ d) rest)
+  (Head "restart" :: List.map (fun l -> Text l) restart)
+  @ (match dirs with [] -> [] | _ -> Head "you were in" :: List.map (fun d -> Text d) dirs)
   @ (match sessions with
      | [] -> []
      | _ ->
-         "  then, in the cage, resume:"
+         Head "then, in the cage, resume"
          :: List.map
               (fun s ->
                 let cd = match s.cwd with Some d -> "cd " ^ shq d ^ " && " | None -> "" in
-                Printf.sprintf "    %s%s   (last active %s)" cd (resume_command s) (clock s.last))
+                Text (Printf.sprintf "%s%s   (last active %s)" cd (resume_command s) (clock s.last)))
               sessions)
+
+(* Columns a string takes: UTF-8 code points. *)
+let cols s =
+  let n = ref 0 in
+  String.iter (fun c -> if Char.code c land 0xC0 <> 0x80 then incr n) s;
+  !n
+
+let rep n s = String.concat "" (List.init (max 0 n) (fun _ -> s))
+
+let box ?width ?(border = Fun.id) ?(head = Fun.id) ~title items =
+  (* A blank line between sections, and around the inside. *)
+  let body =
+    List.concat
+      (List.mapi
+         (fun i it ->
+           match it with
+           | Head h -> (if i > 0 then [ ("", "") ] else []) @ [ ("  ", h) ]
+           | Text t -> [ ("    ", t) ])
+         items)
+  in
+  let body = (("", "") :: body) @ [ ("", "") ] in
+  let paint (ind, t) =
+    if ind = "  " then ind ^ head t else ind ^ t
+  in
+  let inner =
+    List.fold_left (fun a (ind, t) -> max a (cols ind + cols t + 2)) (cols title + 5) body
+  in
+  let top w = border "╭─ " ^ head title ^ border (" " ^ rep (w - cols title - 3) "─") in
+  match width with
+  | Some w when inner + 2 > w ->
+      (* Too wide to close: an open right side, so long commands are
+         never cut or wrapped. *)
+      let w = max (cols title + 6) (w - 1) in
+      (top (w - 1) :: List.map (fun l -> border "│" ^ paint l) body)
+      @ [ border ("╰" ^ rep (w - 1) "─") ]
+  | _ ->
+      ((top inner ^ border "╮")
+       :: List.map
+            (fun ((ind, t) as l) -> border "│" ^ paint l ^ String.make (inner - cols ind - cols t) ' ' ^ border "│")
+            body)
+      @ [ border ("╰" ^ rep inner "─" ^ "╯") ]

@@ -1304,8 +1304,6 @@ let do_apptainer args =
     in
     match status with
     | `Ended e ->
-        Util.log_info "job %s has ended%s" id
-          (match e with Some e -> ": " ^ Resume.describe e | None -> "");
         let home = Apptainer.home_dir_of ~state_dir in
         (* The job's start: job.node is written when it starts running. *)
         let since =
@@ -1317,14 +1315,35 @@ let do_apptainer args =
         in
         let restart =
           hint_with "--submit"
-          ^
-          match read "attached" with
-          | Some j when j <> "" -> Printf.sprintf "   (or --attach-to a live allocation; it ran in %s)" j
-          | _ -> ""
+          ::
+          (match read "attached" with
+          | Some j when j <> "" -> [ Printf.sprintf "(or --attach-to a live allocation; it ran in %s)" j ]
+          | _ -> [])
         in
-        List.iter
-          (fun l -> Util.log_info "%s" l)
-          (Resume.note ~restart ~dirs:(Resume.shell_dirs ~home ~session:!session) ~sessions);
+        let title =
+          Printf.sprintf "job %s has ended%s" id (match e with Some e -> ": " ^ Resume.describe e | None -> "")
+        in
+        (* The terminal's width, so a box too wide for it stays open on
+           the right instead of wrapping. *)
+        let width =
+          if not (Unix.isatty Unix.stderr) then None
+          else
+            match
+              Util.subprocess_capture_stdout ~stderr_dev_null:true ~prog:"stty" ~args:[| "stty"; "size" |] ()
+            with
+            | Unix.WEXITED 0, out -> (
+                match String.split_on_char ' ' (String.trim out) with
+                | [ _; w ] -> Option.bind (int_of_string_opt w) (fun w -> if w > 0 then Some w else None)
+                | _ -> None)
+            | _ -> None
+            | exception _ -> None
+        in
+        let lines =
+          Resume.box ?width ~border:(Util.ansi "36") ~head:(Util.ansi "1") ~title
+            (Resume.note ~restart ~dirs:(Resume.shell_dirs ~home ~session:!session) ~sessions)
+        in
+        List.iter prerr_endline lines;
+        flush stderr;
         exit rc
     | `Running ->
       let node = match read "job.node" with Some n when n <> "" -> " on " ^ n | _ -> "" in

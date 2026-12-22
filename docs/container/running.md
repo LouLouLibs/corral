@@ -142,14 +142,24 @@ preemption, node failure), corral says why, from `sacct`, and what to type
 to carry on:
 
 ```text
-corral: job 123456 has ended: TIMEOUT (time limit 08:00:00)
-corral:   restart:  corral apptainer --policy /home/alice/myproject/apptainer.ncl --submit
-corral:   you were in:  /work/worktree.main/analysis
-corral:                 /work
-corral:   then, in the cage, resume:
-corral:     cd /work/worktree.main && claude --resume 0f1e2d3c-...   (last active 15:48)
-corral:     cd /work && codex resume 01a2...   (last active 14:02)
+╭─ job 123456 has ended: TIMEOUT (time limit 08:00:00) ────────────────────────────╮
+│                                                                                  │
+│  restart                                                                         │
+│    corral apptainer --policy /home/alice/myproject/apptainer.ncl --submit        │
+│                                                                                  │
+│  you were in                                                                     │
+│    /work/worktree.main/analysis                                                  │
+│    /work                                                                         │
+│                                                                                  │
+│  then, in the cage, resume                                                       │
+│    cd /work/worktree.main && claude --resume 0f1e2d3c-...   (last active 15:48)  │
+│    cd /work && codex resume 01a2...   (last active 14:02)                        │
+│                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────╯
 ```
+
+The box fits the terminal when it can. In a narrower one its right side
+stays open, so no command is cut or wrapped.
 
 - **you were in** lists the directories of the cage's shells, the most
   recently used first. Each interactive shell records its `$PWD` at every
