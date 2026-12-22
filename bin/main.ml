@@ -596,6 +596,7 @@ let apptainer_usage =
   corral apptainer --policy PATH [OPTIONS] --attach-to JOBID [--detach]
   corral apptainer --policy PATH [--project DIR] [--session NAME] shell
   corral apptainer --policy PATH [--project DIR] sessions
+  corral apptainer --policy PATH [--session NAME] slurm [status | approve JOBID | deny JOBID | pause | resume | cancel-all]
   corral apptainer --policy PATH --print-policy
   corral apptainer --policy PATH [OPTIONS] build [--local | --submit SBATCH_OPTS [--wait]] [--force]
   corral apptainer --policy PATH [OPTIONS] (push | pull [ID] | images [ID])
@@ -609,6 +610,11 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
   shell              open a login shell in the running instance (from
                      any node: it goes through srun --overlap)
   sessions           list this project's sessions: name, job, node, state
+  slurm              jobs from the cage (apptainer.slurm.submit): status
+                     shows the project's jobs, budget and limits (as key b
+                     in corral ls); approve/deny a job held for approval
+                     (askAbove); pause/resume the session's sbatch;
+                     cancel-all its jobs
   --session NAME     a further session of the same project, in its own
                      job (e.g. one per worktree). Hostname, instance and
                      job name get -NAME; $HOME is shared, so one agent
@@ -838,6 +844,7 @@ let stage_cage ?(extra_env = []) ?home ~backend ~source ~s (p : Policy.t) =
   (* The agent bus and rex panes (docs/dev/panes.md). *)
   if p.apptainer.panes.enable then begin
     Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.client_name) Panes.client_script;
+    Util.write_file ~perm:0o755 (etc_dir ^ "/bin/" ^ Panes.edit_name) Panes.edit_script;
     Util.write_file ~perm:0o644 (etc_dir ^ "/claude-settings.json") Panes.claude_settings;
     Util.write_file ~perm:0o644 (etc_dir ^ "/codex-hooks.json") Panes.codex_hooks;
     (* Host dirs for the mailbox and bus mounts, and their mount points
@@ -882,6 +889,38 @@ let real_dir d =
 
 let self_path () = try Unix.realpath Sys.executable_name with _ -> Sys.executable_name
 
+(* The policy's guardrails (apptainer.slurm.submit) for the broker: 0 and
+   "" are no limit; a bad size or time stops the staging. *)
+let slurm_guard (u : Policy.submit) =
+  let pos n = if n > 0 then Some n else None in
+  let posf x = if x > 0. then Some x else None in
+  let mem k v =
+    if v = "" then None
+    else
+      match Slurm_broker.mem_mb v with
+      | Some m when m > 0 -> Some m
+      | _ -> Util.log_error "apptainer.slurm.submit.%s: %S is not a size (e.g. 64G)" k v; exit 2
+  in
+  ignore (mem "defaultMem" u.sub_default_mem);
+  { Slurm_broker.max_jobs = pos u.sub_max_jobs;
+    max_array_tasks = pos u.sub_max_array_tasks;
+    max_submits_per_hour = pos u.sub_max_submits_per_hour;
+    max_mem_mb = mem "maxMem" u.sub_max_mem;
+    max_mem_job_mb = mem "maxMemPerJob" u.sub_max_mem_per_job;
+    default_mem = (if u.sub_default_mem = "" then None else Some u.sub_default_mem);
+    max_cpu_hours = posf u.sub_max_cpu_hours;
+    cpu_hours_window =
+      (match Slurm_broker.parse_time u.sub_cpu_hours_window with
+       | Some t when t > 0 -> t
+       | _ ->
+           Util.log_error "apptainer.slurm.submit.cpuHoursWindow: %S is not a time (H:M:S or D-H:M:S)"
+             u.sub_cpu_hours_window;
+           exit 2);
+    ask_cpus = pos u.sub_ask_cpus;
+    ask_tasks = pos u.sub_ask_tasks;
+    ask_cpu_hours = posf u.sub_ask_cpu_hours;
+    ask_mem_mb = mem "askAbove.mem" u.sub_ask_mem }
+
 (* Slurm from the cage (docs/dev/slurm.md): the shims and job-init.sh in
    etc/, the broker's host-only dir, its limits, the job runner. *)
 let stage_slurm ~s (p : Policy.t) (o : Apptainer.opts) =
@@ -909,7 +948,8 @@ let stage_slurm ~s (p : Policy.t) (o : Apptainer.opts) =
       partitions =
         (match (u.sub_partitions, o.partition) with [], Some pt -> [ pt ] | ps, _ -> ps);
       max_time;
-      runner }
+      runner;
+      guard = slurm_guard u }
   in
   Util.write_file ~perm:0o600 (Slurm_broker.config_file ~s)
     (Yojson.Safe.pretty_to_string (Slurm_broker.config_to_json c));
@@ -1002,6 +1042,11 @@ let do_apptainer args =
     | "--attach-to" :: v :: r -> mode := `Attach v; parse r
     | "shell" :: r -> mode := `Shell; parse r
     | "sessions" :: r -> mode := `Sessions; parse r
+    | "slurm" :: ("status" | "pause" | "resume" | "cancel-all" as c) :: r -> mode := `Slurm (c, None); parse r
+    | "slurm" :: ("approve" | "deny" as c) :: id :: r -> mode := `Slurm (c, Some id); parse r
+    | [ "slurm" ] -> mode := `Slurm ("status", None)
+    | "slurm" :: w :: _ ->
+        bad "apptainer slurm: %S: one of status, approve JOBID, deny JOBID, pause, resume, cancel-all" w
     (* Started by `shell` itself, on the user's rex host. *)
     | "panes-broker" :: "--pane" :: v :: r -> mode := `Panes_broker v; parse r
     | "build" :: r -> build := true; parse r
@@ -1133,7 +1178,7 @@ let do_apptainer args =
       account = !account |? a.account; gpu = !gpu |? a.gpu;
       exclude =
         (match !mode with
-         | `Attach _ | `Shell | `Sessions | `Print_policy | `Local -> []
+         | `Attach _ | `Shell | `Sessions | `Slurm _ | `Print_policy | `Local -> []
          | _ -> Lazy.force exclude);
       (* --job-name is taken as given; the policy's gets the session's
          suffix, as the default (the instance) already has it. *)
@@ -1860,8 +1905,23 @@ let do_apptainer args =
       in
       if not (Panes.is_name pane) then (Util.log_error "panes-broker: bad pane id %S" pane; exit 2);
       Panes.broker
-        { Panes.s; jobid; instance; home_pane = pane; max_panes = max 1 p.apptainer.panes.max_panes };
+        { Panes.s; jobid; instance; home_pane = pane; max_panes = max 1 p.apptainer.panes.max_panes;
+          editor = p.apptainer.panes.editor; editor_env = p.apptainer.panes.editor_env };
       exit 0
+  | `Slurm (cmd, id) -> (
+      let s = Apptainer.session_dir_of ~state_dir !session in
+      let or_die = function Ok x -> x | Error e -> Util.log_error "%s" e; exit 1 in
+      match (cmd, id) with
+      | "approve", Some id -> or_die (Slurm_broker.approve ~s id); Util.log_info "job %s approved and released" id
+      | "deny", Some id -> or_die (Slurm_broker.deny ~s id); Util.log_info "job %s cancelled" id
+      | "pause", _ -> Slurm_broker.set_paused ~s true; Util.log_info "submissions from this session are paused"
+      | "resume", _ -> Slurm_broker.set_paused ~s false; Util.log_info "submissions from this session resumed"
+      | "cancel-all", _ ->
+          let ids = or_die (Slurm_broker.cancel_all ~s) in
+          Util.log_info "cancelled: %s" (if ids = [] then "nothing" else String.concat " " ids)
+      | _ ->
+          let st = Slurm_broker.status ~s in
+          List.iter print_endline (Ls_tui.slurm_lines ~width:200 st))
   | `Sessions ->
       let read d f = Option.map String.trim (Util.read_file_opt (d ^ "/" ^ f)) in
       let state id =

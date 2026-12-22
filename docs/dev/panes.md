@@ -170,6 +170,8 @@ Version 1 verbs:
 | `key` | `target`, `keys[]` | `rex send-key -b ID -- KEY…` |
 | `read` | `target`, `lines?` | `rex capture` |
 | `close` | `target` | `rex block close` |
+| `edit` | `text`, `name?`, `from?`, `bounds?` (default `[0.17, 0.08, 0.66, 0.84]`) | writes `text` to `$S/panes/edit/<random>/<name>` (host only; `name` a plain file name, else `edit.txt`) and opens a focused float **on the host**, over `from`'s window, running `sh -c 'exec $CORRAL_HOST_EDITOR "$1"' sh FILE`; returns its id |
+| `check` | `target` | `{open: bool}`: whether rex still has a pane this broker opened (`rex block inspect`, exit 3 = gone); a gone pane is forgotten. A gone `edit` pane also returns `text`, the file as the editor left it; its dir is removed and the focus goes back to `from` |
 
 Rules:
 
@@ -204,6 +206,28 @@ Floats use rex's API: `rex api call session.new_layer` with a
 nonce, same checks; `close` closes its block, and the empty layer goes
 with it.
 
+`corral-pane edit FILE` is the cage's `$VISUAL` (through the one-word
+`corral-edit`), for Ctrl-G in Claude and Codex. It sends `edit` with the
+file's text (at most 60 KB) from `$CORRAL_PANE`, polls `check` every 0.4 s
+until the float is gone, writes the returned `text` over the file, and
+exits 0 (both harnesses drop the edit on a non-zero exit). No broker, no
+`$CORRAL_PANE`, no such file, a big one or a refused `edit`: the cage's
+`$EDITOR` in place.
+
+The editor is the host's: `apptainer.panes.editor`, else `$EDITOR` of
+the broker (the shell that ran `corral apptainer shell`), else `vi`. Rex
+starts panes with its server's bare environment, so the float gets
+`PATH`, `HOME`, `LANG`, `XDG_*_HOME` and a few more from the broker
+(`editor_env_names`), plus `apptainer.panes.editorEnv`; rex keeps a
+pane's environment, so never secrets. The editor command rides in
+`CORRAL_HOST_EDITOR`, never in the script. An edit pane is never ours
+for `send`, `key`, `read` or `close` (its foreground is no cage srun),
+so the cage cannot type into a host editor. `prune` leaves edit panes
+for the `check` that collects their text (ten minutes at most), and asks
+`rex block inspect` about any pane missing from the home session's list
+before forgetting it, so a float over a shell in another rex session is
+not dropped early. A broker restart drops edit panes and their files.
+
 ## Trust boundary
 
 The cage runs as the user, so it can rewrite anything it can see, and the
@@ -228,6 +252,13 @@ the cage steer a host file operation. Rules:
   only decides whether to ring; nothing read is typed.
 - **Host-only state** (`$S/panes`: `state.json`, the lock, the log; and
   `$S/mbox/work`) is never mounted in the cage.
+
+- **Edited text reaches a host editor.** `edit` puts cage-written text
+  in a host file and opens the host's editor on it. The cage chooses
+  neither the editor, its arguments nor the path (a random dir under
+  the host-only `$S/panes`, a checked file name); an editor that runs
+  code from a file's contents (modelines, say) would be the risk to
+  weigh in `apptainer.panes.editor`.
 
 ## Broker lifetime
 

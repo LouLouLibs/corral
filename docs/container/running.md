@@ -235,6 +235,7 @@ corral-pane ls                                   # the panes corral-pane opened
 corral-pane read tests -n 40                     # a pane's screen
 corral-pane send tests --enter "make check"      # type into it (key: press keys)
 corral-pane close tests
+corral-pane edit notes.md                        # edit it in the rex host's editor, in a float
 
 corral-pane agents                               # claude/codex sessions in this cage
 corral-pane msg rev "review /work/src/foo.jl"    # a message to an agent, by label or id
@@ -253,6 +254,16 @@ corral-pane inbox                                # your unread messages
   pane's `srun`; never into your own shell panes (they can fall back to a
   host shell). Your panes can still be split (`open` from them, or
   `--from <block id>`).
+- **Ctrl-G edits on the rex host.** With panes on, the cage's `$VISUAL`
+  is `corral-edit` (`corral-pane edit`): Ctrl-G in Claude or Codex sends
+  the prompt to the broker, which opens it in the host's editor
+  (`apptainer.panes.editor`, else `$EDITOR` of the shell that ran
+  `corral apptainer shell`) in a focused float over your pane, with that
+  host's config. When the editor quits, the text goes back into the
+  cage's file and the focus returns. Nothing about the editor is needed
+  in the image. Outside rex, with no broker, or for a file over 60 KB,
+  the cage's own `$EDITOR` (`CORRAL_EDITOR` wins) runs in place. A
+  policy `env.VISUAL` replaces `corral-edit`.
 - **Several shells:** run `corral apptainer ... shell` in as many rex panes
   as you like; there is one broker per session, and `open` from any of them
   splits that pane.
@@ -300,7 +311,8 @@ scancel 123                 # only this cage's jobs
 
 - **A job over the budget is refused,** with a message telling the agent to
   ask you. So are other accounts or partitions, longer times, GPUs, QOS,
-  mail, node lists and `--exclusive`.
+  mail, node lists and `--exclusive`. See [Guardrails](#guardrails) for
+  the other limits, and for jobs that wait for your approval.
 - **Output files are the cage's paths,** opened inside the cage
   (`--output`, else `slurm-%j.out` where sbatch ran).
 - **A broker on the cage's node** does the work; the cage's job starts it,
@@ -309,6 +321,62 @@ scancel 123                 # only this cage's jobs
   files (the script, a host-side log of the runner) are under
   `<stateDir>/apptainer/slurm/jobs/`.
 - The jobs outlive the cage: ending the session does not cancel them.
+
+### Guardrails
+
+Beyond `maxCpus`, the policy caps how much the cage's jobs may take, and
+which jobs wait for you. Every count and sum covers all the sessions of the
+project (`--session`), not one. `0` or `""` turns a limit off.
+
+```nickel
+apptainer.slurm.submit = {
+  enable = true,
+  maxCpus = 32,
+  maxJobs = 20,             # live jobs at once: running, queued or held
+  maxArrayTasks = 1000,     # tasks in one array
+  maxSubmitsPerHour = 30,   # stops a retry loop
+  maxMem = "256G",          # memory the live jobs hold at once
+  maxMemPerJob = "64G",     # one job (one array task)
+  defaultMem = "4G",        # --mem for a job that asks for none
+  maxCpuHours = 500,        # within cpuHoursWindow
+  cpuHoursWindow = "24:00:00",
+  # Soft limits: the job is submitted held, and runs once you approve it.
+  askAbove = { cpus = 16, tasks = 4, cpuHours = 50, mem = "64G" },
+},
+```
+
+- **Hard limits refuse** the job before it reaches Slurm, with a message
+  that tells the agent what to change (a shorter `--time`, an array instead
+  of many jobs) or to ask you.
+- **CPU-hours** are charged at submit as the worst case: CPUs × tasks ×
+  `--time`. Once a job has ended, it counts what `sacct` says it used. A job
+  that gives no `--time` is charged the whole `maxTime`.
+- **Memory:** with `maxMem` or `maxMemPerJob` set, a job must ask for memory
+  (`--mem` or `--mem-per-cpu`) unless `defaultMem` gives it some.
+- **`askAbove`:** a job over any threshold is submitted held. The agent is
+  told it waits for you, and `squeue` shows it `PENDING (JobHeldUser)`. The
+  cage cannot release it.
+
+**From the host**, in `corral ls` press `b` on the session. It shows:
+
+- the project's jobs from the cage, with the ones waiting for approval
+  highlighted;
+- the budget used against each limit;
+- the broker's last refusals.
+
+Its keys are `a` approve (release), `n` cancel the job, `p` pause or resume
+the session's submissions, and `X` cancel all its jobs. The same actions
+work without the table:
+
+```bash
+corral apptainer --policy PATH [--session NAME] slurm status
+corral apptainer --policy PATH slurm approve 123     # or: deny 123
+corral apptainer --policy PATH slurm pause           # sbatch refused until: resume
+corral apptainer --policy PATH slurm cancel-all
+```
+
+A pause can take a few seconds to reach the cage's node: the state dir is
+on a shared file system.
 
 **Snakemake:** its `slurm` executor works from the cage:
 

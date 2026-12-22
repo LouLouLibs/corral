@@ -91,7 +91,7 @@ type image_store = {
 let no_image_store =
   { s_url = None; s_endpoint = None; s_name = None; s_id = None; s_credentials = None }
 
-type panes = { enable : bool; max_panes : int }
+type panes = { enable : bool; max_panes : int; editor : string; editor_env : string list }
 
 type submit = {
   sub_enable : bool;
@@ -100,13 +100,28 @@ type submit = {
   sub_account : string option;
   sub_partitions : string list;
   sub_max_time : string;
+  sub_max_jobs : int;
+  sub_max_array_tasks : int;
+  sub_max_submits_per_hour : int;
+  sub_max_mem : string;
+  sub_max_mem_per_job : string;
+  sub_default_mem : string;
+  sub_max_cpu_hours : float;
+  sub_cpu_hours_window : string;
+  sub_ask_cpus : int;
+  sub_ask_tasks : int;
+  sub_ask_cpu_hours : float;
+  sub_ask_mem : string;
 }
 
 let no_submit =
   { sub_enable = false; sub_max_cpus = 10; sub_array_throttle = 2; sub_account = None;
-    sub_partitions = []; sub_max_time = "24:00:00" }
+    sub_partitions = []; sub_max_time = "24:00:00"; sub_max_jobs = 20; sub_max_array_tasks = 1000;
+    sub_max_submits_per_hour = 30; sub_max_mem = ""; sub_max_mem_per_job = ""; sub_default_mem = "";
+    sub_max_cpu_hours = 0.; sub_cpu_hours_window = "24:00:00"; sub_ask_cpus = 0; sub_ask_tasks = 0;
+    sub_ask_cpu_hours = 0.; sub_ask_mem = "" }
 
-let no_panes = { enable = false; max_panes = 8 }
+let no_panes = { enable = false; max_panes = 8; editor = ""; editor_env = [] }
 
 type apptainer = {
   image : string option;
@@ -514,9 +529,23 @@ let parse_image_store j =
 
 let parse_panes j =
   { enable = in_field_or "enable" false must_bool j;
-    max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j }
+    max_panes = in_field_or "maxPanes" 8 (function `Int n -> n | `Float f -> int_of_float f | _ -> fail "apptainer.panes.maxPanes: a number") j;
+    editor = in_field_or "editor" "" must_string j;
+    editor_env = in_field_or "editorEnv" [] string_list j }
 
 let parse_submit j =
+  let nonneg k d =
+    in_field_or k d (function
+      | `Int n when n >= 0 -> n
+      | `Float f when f >= 0. -> int_of_float f
+      | _ -> fail "apptainer.slurm.submit.%s: 0 or more" k)
+  in
+  let nonneg_f k d =
+    in_field_or k d (function
+      | `Int n when n >= 0 -> float n
+      | `Float f when f >= 0. -> f
+      | _ -> fail "apptainer.slurm.submit.%s: 0 or more" k)
+  in
   let num k d =
     in_field_or k d
       (function
@@ -530,7 +559,19 @@ let parse_submit j =
     sub_array_throttle = num "arrayThrottle" 2;
     sub_account = opt_str (in_field_or "account" "" must_string j);
     sub_partitions = List.filter (( <> ) "") (in_field_or "partitions" [] string_list j);
-    sub_max_time = in_field_or "maxTime" "24:00:00" must_string j }
+    sub_max_time = in_field_or "maxTime" "24:00:00" must_string j;
+    sub_max_jobs = nonneg "maxJobs" 20 j;
+    sub_max_array_tasks = nonneg "maxArrayTasks" 1000 j;
+    sub_max_submits_per_hour = nonneg "maxSubmitsPerHour" 30 j;
+    sub_max_mem = in_field_or "maxMem" "" must_string j;
+    sub_max_mem_per_job = in_field_or "maxMemPerJob" "" must_string j;
+    sub_default_mem = in_field_or "defaultMem" "" must_string j;
+    sub_max_cpu_hours = nonneg_f "maxCpuHours" 0. j;
+    sub_cpu_hours_window = in_field_or "cpuHoursWindow" "24:00:00" must_string j;
+    sub_ask_cpus = in_field_or "askAbove" 0 (nonneg "cpus" 0) j;
+    sub_ask_tasks = in_field_or "askAbove" 0 (nonneg "tasks" 0) j;
+    sub_ask_cpu_hours = in_field_or "askAbove" 0. (nonneg_f "cpuHours" 0.) j;
+    sub_ask_mem = in_field_or "askAbove" "" (in_field_or "mem" "" must_string) j }
 
 let parse_apptainer j =
   let slurm k = in_field_or "slurm" None (fun s -> opt_str (in_field_or k "" must_string s)) j in
@@ -891,7 +932,15 @@ let json_of_apptainer (a : apptainer) =
            `Assoc
              [ "enable", `Bool u.sub_enable; "maxCpus", `Int u.sub_max_cpus;
                "arrayThrottle", `Int u.sub_array_throttle; "account", s u.sub_account;
-               "partitions", json_of_string_list u.sub_partitions; "maxTime", `String u.sub_max_time ]) ];
+               "partitions", json_of_string_list u.sub_partitions; "maxTime", `String u.sub_max_time;
+               "maxJobs", `Int u.sub_max_jobs; "maxArrayTasks", `Int u.sub_max_array_tasks;
+               "maxSubmitsPerHour", `Int u.sub_max_submits_per_hour; "maxMem", `String u.sub_max_mem;
+               "maxMemPerJob", `String u.sub_max_mem_per_job; "defaultMem", `String u.sub_default_mem;
+               "maxCpuHours", `Float u.sub_max_cpu_hours; "cpuHoursWindow", `String u.sub_cpu_hours_window;
+               "askAbove",
+               `Assoc
+                 [ "cpus", `Int u.sub_ask_cpus; "tasks", `Int u.sub_ask_tasks;
+                   "cpuHours", `Float u.sub_ask_cpu_hours; "mem", `String u.sub_ask_mem ] ]) ];
       "binds",
       `List
         (List.map
@@ -901,7 +950,10 @@ let json_of_apptainer (a : apptainer) =
                  "readOnly", `Bool b.ro; "optional", `Bool b.optional ])
            a.binds);
       "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) a.site_env);
-      "panes", `Assoc [ "enable", `Bool a.panes.enable; "maxPanes", `Int a.panes.max_panes ];
+      "panes",
+      `Assoc
+        [ "enable", `Bool a.panes.enable; "maxPanes", `Int a.panes.max_panes; "editor", `String a.panes.editor;
+          "editorEnv", `List (List.map (fun v -> `String v) a.panes.editor_env) ];
       "build",
       (let b = a.build in
        `Assoc

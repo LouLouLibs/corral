@@ -83,6 +83,7 @@ job's state, node, time left, CPUs and memory:
 | `d` | a shell on this host in the session's project dir (what the cage mounts at `/work`); `exit` returns to the table |
 | `x` | stop it (`scancel`, removing the containers, or `corral down`), after a `y` |
 | `l` | the Slurm job's log, in `less` |
+| `b` | the Slurm jobs the cage submitted, the budget and the limits; approve or cancel jobs, pause submissions (an Apptainer session with `apptainer.slurm.submit`; see [Running on Slurm](container/running.md#guardrails)) |
 | `a` | show ended sessions too |
 | `r` | refresh now |
 | `j`/`k`, arrows | move |

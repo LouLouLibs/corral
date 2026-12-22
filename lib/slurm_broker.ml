@@ -17,6 +17,7 @@ let jobs_dir ~s = host_dir ~s ^ "/jobs"
 let config_file ~s = host_dir ~s ^ "/config.json"
 let ledger_file ~s = host_dir ~s ^ "/ledger.json"
 let lock_file ~s = host_dir ~s ^ "/broker.lock"
+let paused_file ~s = host_dir ~s ^ "/paused" (* written by the host only *)
 let log_file ~s = host_dir ~s ^ "/broker.log"
 let runner_file ~s = host_dir ~s ^ "/run-job.sh"
 let alive_name = ".alive"
@@ -28,6 +29,27 @@ let commands = [ "sbatch"; "squeue"; "scancel"; "sacct" ]
 
 (* --- config: written at staging, read by the broker ------------------------------------------- *)
 
+(* The guardrails beyond the CPU budget. None = no limit. Memory in MB. *)
+type guard = {
+  max_jobs : int option;
+  max_array_tasks : int option;
+  max_submits_per_hour : int option;
+  max_mem_mb : int option;
+  max_mem_job_mb : int option;
+  default_mem : string option;
+  max_cpu_hours : float option;
+  cpu_hours_window : int; (* seconds *)
+  ask_cpus : int option;
+  ask_tasks : int option;
+  ask_cpu_hours : float option;
+  ask_mem_mb : int option;
+}
+
+let no_guard =
+  { max_jobs = None; max_array_tasks = None; max_submits_per_hour = None; max_mem_mb = None;
+    max_mem_job_mb = None; default_mem = None; max_cpu_hours = None; cpu_hours_window = 86400;
+    ask_cpus = None; ask_tasks = None; ask_cpu_hours = None; ask_mem_mb = None }
+
 type config = {
   max_cpus : int;
   array_throttle : int;
@@ -35,14 +57,41 @@ type config = {
   partitions : string list;
   max_time : int; (* seconds *)
   runner : string;
+  guard : guard;
 }
+
+let guard_to_json g =
+  let i = function Some n -> `Int n | None -> `Null in
+  let f = function Some x -> `Float x | None -> `Null in
+  `Assoc
+    [ "maxJobs", i g.max_jobs; "maxArrayTasks", i g.max_array_tasks;
+      "maxSubmitsPerHour", i g.max_submits_per_hour; "maxMemMB", i g.max_mem_mb;
+      "maxMemPerJobMB", i g.max_mem_job_mb;
+      "defaultMem", (match g.default_mem with Some m -> `String m | None -> `Null);
+      "maxCpuHours", f g.max_cpu_hours; "cpuHoursWindow", `Int g.cpu_hours_window;
+      "askCpus", i g.ask_cpus; "askTasks", i g.ask_tasks; "askCpuHours", f g.ask_cpu_hours;
+      "askMemMB", i g.ask_mem_mb ]
+
+(* Members missing (a config staged by an older corral) are no limit. *)
+let guard_of_json j =
+  let open Yojson.Safe.Util in
+  let i k = match member k j with `Int n when n > 0 -> Some n | _ -> None in
+  let f k = match member k j with `Float x when x > 0. -> Some x | `Int n when n > 0 -> Some (float n) | _ -> None in
+  { max_jobs = i "maxJobs"; max_array_tasks = i "maxArrayTasks";
+    max_submits_per_hour = i "maxSubmitsPerHour"; max_mem_mb = i "maxMemMB";
+    max_mem_job_mb = i "maxMemPerJobMB";
+    default_mem = (match member "defaultMem" j with `String m when m <> "" -> Some m | _ -> None);
+    max_cpu_hours = f "maxCpuHours";
+    cpu_hours_window = Option.value (i "cpuHoursWindow") ~default:86400;
+    ask_cpus = i "askCpus"; ask_tasks = i "askTasks"; ask_cpu_hours = f "askCpuHours";
+    ask_mem_mb = i "askMemMB" }
 
 let config_to_json c =
   `Assoc
     [ "v", `Int version; "maxCpus", `Int c.max_cpus; "arrayThrottle", `Int c.array_throttle;
       "account", (match c.account with Some a -> `String a | None -> `Null);
       "partitions", `List (List.map (fun p -> `String p) c.partitions);
-      "maxTime", `Int c.max_time; "runner", `String c.runner ]
+      "maxTime", `Int c.max_time; "runner", `String c.runner; "guard", guard_to_json c.guard ]
 
 let config_of_json j =
   let open Yojson.Safe.Util in
@@ -53,7 +102,8 @@ let config_of_json j =
         account = j |> member "account" |> to_string_option;
         partitions = j |> member "partitions" |> to_list |> List.map to_string;
         max_time = j |> member "maxTime" |> to_int;
-        runner = j |> member "runner" |> to_string }
+        runner = j |> member "runner" |> to_string;
+        guard = (match member "guard" j with `Assoc _ as g -> guard_of_json g | _ -> no_guard) }
   with e -> Error (Printexc.to_string e)
 
 (* --- small parsers ------------------------------------------------------------------------- *)
@@ -87,6 +137,30 @@ let parse_time t =
 let show_time s =
   let d = s / 86400 and h = s mod 86400 / 3600 and m = s mod 3600 / 60 and x = s mod 60 in
   if d > 0 then Printf.sprintf "%d-%02d:%02d:%02d" d h m x else Printf.sprintf "%02d:%02d:%02d" h m x
+
+(* A Slurm size (--mem): digits and an optional K/M/G/T; no suffix is
+   megabytes, as in Slurm. In MB, rounded up. *)
+let mem_mb v =
+  let n = String.length v in
+  if n = 0 then None
+  else
+    let num, u =
+      if is_digit v.[n - 1] then (v, 'M') else (String.sub v 0 (n - 1), Char.uppercase_ascii v.[n - 1])
+    in
+    match int_opt num with
+    | None -> None
+    | Some x -> (
+        match u with
+        | 'K' -> Some ((x + 1023) / 1024)
+        | 'M' -> Some x
+        | 'G' -> Some (x * 1024)
+        | 'T' -> Some (x * 1024 * 1024)
+        | _ -> None)
+
+let show_mem mb =
+  if mb >= 1024 && mb mod 1024 = 0 then Printf.sprintf "%dG" (mb / 1024)
+  else if mb >= 1024 then Printf.sprintf "%.1fG" (float mb /. 1024.)
+  else Printf.sprintf "%dM" mb
 
 (* An --array spec: "0-15", "1,3,5-9:2", with an optional "%N". Returns
    (ranges as given, task count, throttle). *)
@@ -309,7 +383,7 @@ let directives script =
 
 (* History only, for sacct, scancel and dependencies on finished jobs.
    What is running is never taken from here: see [usage]. *)
-type entry = { id : string; name : string; at : float }
+type entry = { id : string; name : string; at : float; cpuh : float (* reserved at submit *) }
 
 let ledger_keep = 1000
 
@@ -319,14 +393,18 @@ let ledger_of_json j =
     j |> member "jobs" |> to_list
     |> List.map (fun e ->
            { id = e |> member "id" |> to_string; name = e |> member "name" |> to_string;
-             at = e |> member "at" |> to_number })
+             at = e |> member "at" |> to_number;
+             cpuh = (match member "cpuh" e with `Float x -> x | `Int n -> float n | _ -> 0.) })
   with _ -> []
 
 let ledger_to_json l =
   `Assoc
     [ "v", `Int version;
       "jobs",
-      `List (List.map (fun e -> `Assoc [ "id", `String e.id; "name", `String e.name; "at", `Float e.at ]) l) ]
+      `List
+        (List.map
+           (fun e -> `Assoc [ "id", `String e.id; "name", `String e.name; "at", `Float e.at; "cpuh", `Float e.cpuh ])
+           l) ]
 
 (* Entries older than 30 days are dropped: Slurm reuses job ids only
    after wrapping, far later, but history should not name a stranger's job. *)
@@ -393,6 +471,27 @@ let usage ~at_once live =
 
 let total u = List.fold_left (fun acc (_, c) -> acc + c) 0 u
 
+(* --- the project: every session shares one budget ----------------------------------------- *)
+
+(* <stateDir>/apptainer is the unnamed session; named ones are under
+   sessions/. Every session of the project, this one included. *)
+let project_root ~s =
+  let parent = Filename.dirname s in
+  if Filename.basename parent = "sessions" then Filename.dirname parent else s
+
+let project_sessions ~s =
+  let root = project_root ~s in
+  let named =
+    try
+      Sys.readdir (root ^ "/sessions") |> Array.to_list |> List.sort compare
+      |> List.map (fun n -> root ^ "/sessions/" ^ n)
+    with Sys_error _ -> []
+  in
+  root :: named
+
+(* The session's name as `--session` takes it; "-" for the unnamed one. *)
+let session_label ~s = if project_root ~s = s then "-" else Filename.basename s
+
 (* --- sbatch: the plan -------------------------------------------------------------------- *)
 
 type plan = {
@@ -400,6 +499,10 @@ type plan = {
   cpus : int;
   at_once : int;
   cost : int;
+  tasks : int; (* array tasks in all; 1 for a plain job *)
+  mem_mb : int option; (* per job (per array task); None = the cluster's default *)
+  time : int; (* seconds *)
+  cpu_hours : float; (* worst case: every task runs its whole --time *)
   job_name : string;
   script : string;
   script_args : string list;
@@ -516,6 +619,11 @@ let plan (c : config) ~known ~cwd ~args ~script =
             let k = match thr with Some k -> min k c.array_throttle | None -> c.array_throttle in
             Ok (Some (Printf.sprintf "%s%%%d" body k), min n k))
   in
+  let total_tasks =
+    match array with
+    | None -> 1
+    | Some a -> ( match parse_array a with Some (_, n, _) -> n | None -> 1)
+  in
   let cost = cpus * tasks in
   let in_ledger id = List.mem id known in
   let* dependency =
@@ -553,6 +661,14 @@ let plan (c : config) ~known ~cwd ~args ~script =
   in
   let* mem = check "mem" size "a size, e.g. 4G or 4000M" in
   let* mem_per_cpu = check "mem-per-cpu" size "a size, e.g. 4G or 4000M" in
+  (* No memory asked: the policy's default, so that it can be counted. *)
+  let mem, mem_job =
+    match (mem, mem_per_cpu) with
+    | Some m, _ -> (Some m, mem_mb m)
+    | None, Some x -> (None, Option.map (fun x -> x * cpus) (mem_mb x))
+    | None, None -> (
+        match c.guard.default_mem with Some d -> (Some d, mem_mb d) | None -> (None, None))
+  in
   let* tmp = check "tmp" size "a size, e.g. 10G" in
   let* constraint_ =
     check "constraint" (charset (fun c -> alnum c || String.contains "_&|,()[]*!:.-" c)) "a node feature list"
@@ -595,7 +711,8 @@ let plan (c : config) ~known ~cwd ~args ~script =
     @ (if has "no-requeue" then [ "--no-requeue" ] else [])
   in
   Ok
-    { sbatch_args; cpus; at_once = tasks; cost; job_name; script; script_args; cage_cwd; out; err = errf; input;
+    { sbatch_args; cpus; at_once = tasks; cost; tasks = total_tasks; mem_mb = mem_job; time;
+      cpu_hours = float (cpus * total_tasks) *. float time /. 3600.; job_name; script; script_args; cage_cwd; out; err = errf; input;
       append = open_mode = Some "append"; parsable = has "parsable"; quiet = has "quiet" }
 
 let over_budget (c : config) ~used (p : plan) =
@@ -609,6 +726,69 @@ let over_budget (c : config) ~used (p : plan) =
          (if p.cost > p.cpus then Printf.sprintf ", %d array tasks at once" (p.cost / p.cpus) else "")
          used c.max_cpus)
   else None
+
+(* --- the guardrails --------------------------------------------------------------------------- *)
+
+(* What the project's sessions hold and spent, for [guard_refusal]. *)
+type held = {
+  h_jobs : int; (* live jobs (running, queued, held) *)
+  h_mem_mb : int; (* memory they hold at once *)
+  h_submits_hour : int; (* submissions in the last hour *)
+  h_cpu_hours : float; (* charged within the window *)
+}
+
+let ask_human = "Ask your human before going over."
+
+(* A hard limit: the job is refused before it reaches Slurm. *)
+let guard_refusal (c : config) ~paused (h : held) (p : plan) =
+  let g = c.guard in
+  let no fmt = Printf.ksprintf (fun m -> Some ("sbatch: refused by corral: " ^ m)) fmt in
+  let over lim v = match lim with Some l -> v > l | None -> false in
+  if paused then no "your human has paused submissions from this cage. Wait, or ask them."
+  else if over g.max_array_tasks p.tasks then
+    no "this array has %d tasks; the limit is %d. Split the work into fewer, larger tasks, or ask your human."
+      p.tasks (Option.get g.max_array_tasks)
+  else if (g.max_mem_mb <> None || g.max_mem_job_mb <> None) && p.mem_mb = None then
+    no "give the job's memory (--mem or --mem-per-cpu): this cage's memory is capped."
+  else if over g.max_mem_job_mb (Option.value p.mem_mb ~default:0) then
+    no "this job asks for %s of memory; the limit per job is %s. %s"
+      (show_mem (Option.get p.mem_mb)) (show_mem (Option.get g.max_mem_job_mb)) ask_human
+  else if over g.max_jobs (h.h_jobs + 1) then
+    no "this project's sessions already have %d live jobs (running, queued or held); the limit is %d. \
+        Wait for some to finish (squeue), or use an array."
+      h.h_jobs (Option.get g.max_jobs)
+  else if over g.max_submits_per_hour (h.h_submits_hour + 1) then
+    no "%d jobs were submitted in the last hour; the limit is %d an hour. Batch the work (an array) or wait."
+      h.h_submits_hour (Option.get g.max_submits_per_hour)
+  else if over g.max_cpu_hours (h.h_cpu_hours +. p.cpu_hours) then
+    no "this job may use %.1f CPU-hours (%d CPUs x %d task%s x %s), and %.1f of the %.0f allowed per %s are \
+        already charged. Ask for a shorter --time (the charge is the worst case), or ask your human."
+      p.cpu_hours p.cpus p.tasks (if p.tasks = 1 then "" else "s") (show_time p.time) h.h_cpu_hours
+      (Option.get g.max_cpu_hours) (show_time g.cpu_hours_window)
+  else if over g.max_mem_mb (h.h_mem_mb + (Option.value p.mem_mb ~default:0 * p.at_once)) then
+    no "this job holds %s of memory at once, and this project's jobs already hold %s of the %s allowed. \
+        Wait for jobs to finish, or ask for less."
+      (show_mem (Option.value p.mem_mb ~default:0 * p.at_once)) (show_mem h.h_mem_mb)
+      (show_mem (Option.get g.max_mem_mb))
+  else None
+
+(* A soft limit: the job is submitted, but stays held until the human
+   approves it. Every threshold it crosses. *)
+let ask_reasons (c : config) (p : plan) =
+  let g = c.guard in
+  List.filter_map Fun.id
+    [ (match g.ask_cpus with
+       | Some l when p.cost > l -> Some (Printf.sprintf "%d CPUs at once (ask above %d)" p.cost l)
+       | _ -> None);
+      (match g.ask_tasks with
+       | Some l when p.tasks > l -> Some (Printf.sprintf "%d array tasks (ask above %d)" p.tasks l)
+       | _ -> None);
+      (match g.ask_cpu_hours with
+       | Some l when p.cpu_hours > l -> Some (Printf.sprintf "%.1f CPU-hours (ask above %.0f)" p.cpu_hours l)
+       | _ -> None);
+      (match (g.ask_mem_mb, p.mem_mb) with
+       | Some l, Some m when m > l -> Some (Printf.sprintf "%s of memory (ask above %s)" (show_mem m) (show_mem l))
+       | _ -> None) ]
 
 (* --- the job's files ----------------------------------------------------------------------- *)
 
@@ -746,15 +926,74 @@ let user () = try (Unix.getpwuid (Unix.getuid ())).pw_name with Not_found -> str
 
 (* The cage's live jobs: (base, CPUs per task, job dir). All partitions
    (-a: hidden ones too) and all states squeue still lists. *)
-let live ~s ~tmp =
+let squeue_live ~tmp =
   match run ~exact:true ~tmp [ "squeue"; "-a"; "-h"; "-u"; user (); "-o"; "%F|%C|%o" ] with
-  | 0, out, _ -> Ok (parse_live ~jobs_dir:(jobs_dir ~s) out)
+  | 0, out, _ -> Ok out
   | _, _, e -> Error (String.trim e)
+
+(* This session's live jobs, and every session's of the project (the
+   budget is the project's). *)
+let live_both ~s ~tmp =
+  Result.map
+    (fun out ->
+      ( parse_live ~jobs_dir:(jobs_dir ~s) out,
+        List.concat_map (fun s' -> parse_live ~jobs_dir:(jobs_dir ~s:s') out) (project_sessions ~s) ))
+    (squeue_live ~tmp)
+
+let live ~s ~tmp = Result.map fst (live_both ~s ~tmp)
 
 let at_once dir =
   match Util.read_file_opt (dir ^ "/at_once") with
   | Some t -> int_opt (String.trim t)
   | None -> None
+
+(* Memory a live job holds at once (MB, written at submit); 0 when the
+   job asked for none, or was submitted by an older corral. *)
+let mem_held dir =
+  match Util.read_file_opt (dir ^ "/mem") with
+  | Some t -> Option.value (int_opt (String.trim t)) ~default:0
+  | None -> 0
+
+let bases_of lv = List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv)
+
+let project_ledger ~s = List.concat_map (fun s' -> load_ledger ~s:s') (project_sessions ~s)
+
+(* sacct -X -n -P -o JobID,CPUTimeRAW: CPU-seconds per job base. *)
+let parse_cputime out =
+  List.fold_left
+    (fun acc l ->
+      match String.split_on_char '|' (String.trim l) with
+      | [ id; secs ] -> (
+          match (job_base id, int_opt secs) with
+          | Some b, Some x -> (b, x + Option.value (List.assoc_opt b acc) ~default:0) :: List.remove_assoc b acc
+          | _ -> acc)
+      | _ -> acc)
+    [] (String.split_on_char '\n' out)
+
+(* CPU-hours charged within the window: a live job its reserve (the worst
+   case), a finished one what sacct says it used, or its reserve when
+   sacct cannot say. [sacct] runs the query. *)
+let cpu_hours_charged ~sacct ~now ~window ~live_bases ledger =
+  let recent = List.filter (fun e -> now -. e.at < float window) ledger in
+  let finished = List.filter (fun e -> not (List.mem e.id live_bases)) recent in
+  let used = if finished = [] then [] else sacct (List.map (fun e -> e.id) finished) in
+  List.fold_left
+    (fun acc e ->
+      acc
+      +.
+      if List.mem e.id live_bases then e.cpuh
+      else match List.assoc_opt e.id used with Some secs -> float secs /. 3600. | None -> e.cpuh)
+    0. recent
+
+let held_now ~s ~sacct ~window ~project_live =
+  let bases = bases_of project_live in
+  let dirs = List.sort_uniq compare (List.map (fun (_, _, d) -> d) project_live) in
+  let now = Unix.gettimeofday () in
+  let ledger = project_ledger ~s in
+  { h_jobs = List.length bases;
+    h_mem_mb = List.fold_left (fun a d -> a + mem_held d) 0 dirs;
+    h_submits_hour = List.length (List.filter (fun e -> now -. e.at < 3600.) ledger);
+    h_cpu_hours = cpu_hours_charged ~sacct ~now ~window ~live_bases:bases ledger }
 
 (* --- handling one request -------------------------------------------------------------------- *)
 
@@ -778,25 +1017,49 @@ let new_jobdir ~s =
   in
   go 5
 
+let sacct_cputime ~tmp ids =
+  match run ~tmp [ "sacct"; "-X"; "-n"; "-P"; "-o"; "JobID,CPUTimeRAW"; "--jobs=" ^ String.concat "," ids ] with
+  | 0, out, _ -> parse_cputime out
+  | _ -> []
+
 let handle ~s (c : config) ~tmp (r : request) =
   let fail e = (1, "", e ^ "\n") in
   let ledger = load_ledger ~s in
   let history = List.map (fun e -> e.id) ledger in
-  match (live ~s ~tmp, r.cmd) with
+  match (live_both ~s ~tmp, r.cmd) with
   | Error e, _ -> fail (Printf.sprintf "%s: corral: squeue failed, so this cage's jobs cannot be checked: %s" r.cmd e)
-  | Ok lv, "sbatch" -> (
-      let bases = List.sort_uniq compare (List.map (fun (b, _, _) -> b) lv) in
-      match (plan c ~known:(bases @ history) ~cwd:r.cwd ~args:r.args ~script:r.script, usage ~at_once lv) with
+  | Ok (lv, plv), "sbatch" -> (
+      let bases = bases_of lv in
+      match (plan c ~known:(bases @ history) ~cwd:r.cwd ~args:r.args ~script:r.script, usage ~at_once plv) with
       | Error e, _ -> fail e
       | _, Error e -> fail ("sbatch: refused by corral: " ^ e)
       | Ok p, Ok u -> (
-          match over_budget c ~used:(total u) p with
+          (* A listing, not a stat of the name: NFS revalidates a
+             directory it reads, but caches a name's (non-)existence. *)
+          let paused =
+            try Array.mem (Filename.basename (paused_file ~s)) (Sys.readdir (host_dir ~s))
+            with Sys_error _ -> Sys.file_exists (paused_file ~s)
+          in
+          (* The guardrails first: their reasons (paused, too much memory,
+             too big an array) say more than "over the CPU budget". *)
+          let refusal =
+            match
+              guard_refusal c ~paused
+                (held_now ~s ~sacct:(sacct_cputime ~tmp) ~window:c.guard.cpu_hours_window ~project_live:plv)
+                p
+            with
+            | Some e -> Some e
+            | None -> over_budget c ~used:(total u) p
+          in
+          match refusal with
           | Some e -> fail e
           | None -> (
               (* The job dir, with what accounting needs, before sbatch:
                  a job Slurm takes is counted even if we die right after. *)
               let jobdir = new_jobdir ~s in
               Util.write_file ~perm:0o600 (jobdir ^ "/at_once") (string_of_int p.at_once ^ "\n");
+              Util.write_file ~perm:0o600 (jobdir ^ "/mem")
+                (string_of_int (Option.value p.mem_mb ~default:0 * p.at_once) ^ "\n");
               Util.write_file ~perm:0o700 (jobdir ^ "/script") p.script;
               let batch = jobdir ^ "/batch.sh" in
               Util.write_file ~perm:0o700 batch (batch_script ~runner:c.runner ~jobdir p);
@@ -814,7 +1077,9 @@ let handle ~s (c : config) ~tmp (r : request) =
               | 0, out, e -> (
                   match job_base (String.trim out) with
                   | Some id when id = String.trim out -> (
-                      (try save_ledger ~s ({ id; name = p.job_name; at = Unix.gettimeofday () } :: ledger)
+                      (try
+                         save_ledger ~s
+                           ({ id; name = p.job_name; at = Unix.gettimeofday (); cpuh = p.cpu_hours } :: ledger)
                        with ex -> Printf.eprintf "ledger: %s\n%!" (Printexc.to_string ex));
                       (try Util.write_file ~perm:0o600 (jobdir ^ "/job.id") (id ^ "\n") with _ -> ());
                       let cancel why =
@@ -827,9 +1092,9 @@ let handle ~s (c : config) ~tmp (r : request) =
                                why id (String.trim ce))
                       in
                       let check =
-                        match live ~s ~tmp with
+                        match live_both ~s ~tmp with
                         | Error e -> Error ("squeue failed after submitting: " ^ e)
-                        | Ok lv' -> (
+                        | Ok (_, lv') -> (
                             if not (List.exists (fun (b, _, _) -> b = id) lv') then
                               Error "squeue does not list the new job"
                             else
@@ -846,6 +1111,23 @@ let handle ~s (c : config) ~tmp (r : request) =
                                 and the cage's jobs would hold %d of the %d it may use. Ask your human, or ask \
                                 for less memory per CPU"
                                mine p.cost all c.max_cpus)
+                      | Ok _ when ask_reasons c p <> [] ->
+                          (* Over a soft limit: it stays held until the human
+                             approves it on the host (corral ls). The cage
+                             cannot write here, nor release a job. *)
+                          let why = String.concat ", " (ask_reasons c p) in
+                          Util.write_file ~perm:0o600 (jobdir ^ "/approval") ("pending\n" ^ why ^ "\n");
+                          let out =
+                            if p.parsable then id ^ "\n"
+                            else if p.quiet then ""
+                            else Printf.sprintf "Submitted batch job %s\n" id
+                          in
+                          ( 0, out,
+                            e
+                            ^ Printf.sprintf
+                                "corral: job %s is held until your human approves it: %s. squeue shows it \
+                                 PENDING (JobHeldUser) until then; do not resubmit it.\n"
+                                id why )
                       | Ok _ -> (
                           let released =
                             if List.mem "--hold" p.sbatch_args then Ok ()
@@ -869,7 +1151,7 @@ let handle ~s (c : config) ~tmp (r : request) =
                               (0, out, e)))
                   | _ -> (1, "", "sbatch: corral could not read the job id: " ^ out ^ e))
               | rc, out, e -> (rc, out, e))))
-  | Ok lv, (("squeue" | "sacct") as cmd) -> (
+  | Ok (lv, _), (("squeue" | "sacct") as cmd) -> (
       match parse_args ~cmd r.args with
       | Error e -> fail e
       | Ok (_, _ :: _, _) -> fail (cmd ^ ": takes no operands")
@@ -887,7 +1169,7 @@ let handle ~s (c : config) ~tmp (r : request) =
           match ids with
           | [] -> (0, "", "")
           | ids -> run ~tmp ([ cmd ] @ opt_words opts @ [ "--jobs=" ^ String.concat "," ids ])))
-  | Ok lv, _ -> (
+  | Ok (lv, _), _ -> (
       match parse_args ~cmd:"scancel" r.args with
       | Error e -> fail e
       | Ok (opts, ops, _) -> (
@@ -905,6 +1187,171 @@ let handle ~s (c : config) ~tmp (r : request) =
           | b :: _, _ -> fail (Printf.sprintf "scancel: refused by corral: %s is not a live job this cage submitted" b)
           | [], [] -> if named <> [] then (0, "", "") else fail "scancel: error: No job identification provided"
           | [], ids -> run ~tmp ([ "scancel" ] @ opt_words opts @ ids)))
+
+(* --- on the host: what the human sees and does (corral ls) ------------------------------------ *)
+
+let read_config ~s =
+  match Util.read_file_opt (config_file ~s) with
+  | Some t -> ( try Result.to_option (config_of_json (Yojson.Safe.from_string t)) with _ -> None)
+  | None -> None
+
+let host_tmp () =
+  Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "corral-slurm-%d" (Unix.getpid ()))
+
+let approval dir =
+  match Util.read_file_opt (dir ^ "/approval") with
+  | Some t -> (
+      match String.split_on_char '\n' t with
+      | st :: why :: _ -> Some (String.trim st, String.trim why)
+      | [ st ] -> Some (String.trim st, "")
+      | [] -> None)
+  | None -> None
+
+type job_row = {
+  j_id : string;
+  j_session : string;
+  j_name : string;
+  j_state : string; (* the states of its records, e.g. RUNNING or RUNNING/PENDING *)
+  j_reason : string;
+  j_cpus : int; (* held at once *)
+  j_mem_mb : int; (* held at once; 0 = not asked *)
+  j_running : int; (* its records running (array tasks) *)
+  j_elapsed : string;
+  j_pending_approval : string option; (* why it waits for the human *)
+}
+
+type status = {
+  st_config : config option;
+  st_paused : bool;
+  st_jobs : job_row list;
+  st_used_cpus : int;
+  st_held : held;
+  st_refusals : string list; (* the broker's last refusals, newest last *)
+}
+
+(* squeue -a -h -u USER -o "%F|%C|%T|%r|%M|%o": the project's live jobs. *)
+let parse_status_lines ~sessions out =
+  let recs =
+    String.split_on_char '\n' out
+    |> List.filter_map (fun l ->
+           match String.split_on_char '|' l with
+           | base :: cpus :: st :: reason :: elapsed :: (_ :: _ as rest) -> (
+               let cmd = String.trim (String.concat "|" rest) in
+               match (job_base (String.trim base), int_opt (String.trim cpus)) with
+               | Some b, Some c ->
+                   List.find_map
+                     (fun s' ->
+                       match parse_live ~jobs_dir:(jobs_dir ~s:s') (Printf.sprintf "%s|%d|%s" b c cmd) with
+                       | [ (_, _, dir) ] -> Some (b, c, String.trim st, String.trim reason, String.trim elapsed, dir, s')
+                       | _ -> None)
+                     sessions
+               | _ -> None)
+           | _ -> None)
+  in
+  let bases = List.sort_uniq compare (List.map (fun (b, _, _, _, _, _, _) -> b) recs) in
+  List.map
+    (fun b ->
+      let mine = List.filter (fun (b', _, _, _, _, _, _) -> b' = b) recs in
+      let _, _, _, reason, elapsed, dir, s' = List.hd mine in
+      let cpt = List.fold_left (fun m (_, c, _, _, _, _, _) -> max m c) 0 mine in
+      let states = List.sort_uniq compare (List.map (fun (_, _, st, _, _, _, _) -> st) mine) in
+      let name =
+        match List.find_opt (fun e -> e.id = b) (load_ledger ~s:s') with Some e -> e.name | None -> "?"
+      in
+      { j_id = b; j_session = session_label ~s:s'; j_name = name; j_state = String.concat "/" states;
+        j_reason = reason; j_cpus = cpt * Option.value (at_once dir) ~default:1; j_mem_mb = mem_held dir;
+        j_running = List.length (List.filter (fun (_, _, st, _, _, _, _) -> st = "RUNNING") mine);
+        j_elapsed = elapsed;
+        j_pending_approval =
+          (match approval dir with Some ("pending", why) -> Some why | _ -> None) })
+    bases
+
+let last_refusals ~s =
+  match Util.read_file_opt (log_file ~s) with
+  | None -> []
+  | Some t ->
+      let lines = String.split_on_char '\n' t in
+      let r =
+        List.filter
+          (fun l ->
+            let n = String.length l in
+            let rec has i = i + 7 <= n && (String.sub l i 7 = "refused" || has (i + 1)) in
+            has 0)
+          lines
+      in
+      let k = List.length r in
+      List.filteri (fun i _ -> i >= k - 5) r
+
+let status ~s =
+  let tmp = host_tmp () in
+  let sessions = project_sessions ~s in
+  let out =
+    match run ~exact:true ~tmp [ "squeue"; "-a"; "-h"; "-u"; user (); "-o"; "%F|%C|%T|%r|%M|%o" ] with
+    | 0, out, _ -> out
+    | _ -> ""
+  in
+  let jobs = parse_status_lines ~sessions out in
+  let project_live =
+    match squeue_live ~tmp with
+    | Ok o -> List.concat_map (fun s' -> parse_live ~jobs_dir:(jobs_dir ~s:s') o) sessions
+    | Error _ -> []
+  in
+  let config = read_config ~s in
+  let window = match config with Some c -> c.guard.cpu_hours_window | None -> 86400 in
+  { st_config = config; st_paused = Sys.file_exists (paused_file ~s); st_jobs = jobs;
+    st_used_cpus = List.fold_left (fun a j -> a + j.j_cpus) 0 jobs;
+    st_held = held_now ~s ~sacct:(sacct_cputime ~tmp) ~window ~project_live;
+    st_refusals = last_refusals ~s }
+
+let find_jobdir ~s id =
+  List.find_map
+    (fun s' ->
+      let d = jobs_dir ~s:s' in
+      (try Array.to_list (Sys.readdir d) with Sys_error _ -> [])
+      |> List.find_map (fun n ->
+             let dir = Filename.concat d n in
+             match Util.read_file_opt (dir ^ "/job.id") with
+             | Some t when String.trim t = id -> Some dir
+             | _ -> None))
+    (project_sessions ~s)
+
+let stamp what = Printf.sprintf "%s\nby %s at %.0f\n" what (user ()) (Unix.gettimeofday ())
+
+let approve ~s id =
+  match find_jobdir ~s id with
+  | None -> Error (Printf.sprintf "job %s was not submitted from this project's cages" id)
+  | Some dir -> (
+      match approval dir with
+      | Some ("pending", _) -> (
+          match run ~tmp:(host_tmp ()) [ "scontrol"; "release"; id ] with
+          | 0, _, _ -> Util.write_file ~perm:0o600 (dir ^ "/approval") (stamp "approved"); Ok ()
+          | _, _, e -> Error (Printf.sprintf "scontrol release %s: %s" id (String.trim e)))
+      | _ -> Error (Printf.sprintf "job %s is not waiting for approval" id))
+
+let deny ~s id =
+  match find_jobdir ~s id with
+  | None -> Error (Printf.sprintf "job %s was not submitted from this project's cages" id)
+  | Some dir -> (
+      match run ~tmp:(host_tmp ()) [ "scancel"; id ] with
+      | 0, _, _ -> Util.write_file ~perm:0o600 (dir ^ "/approval") (stamp "denied"); Ok ()
+      | _, _, e -> Error (Printf.sprintf "scancel %s: %s" id (String.trim e)))
+
+let set_paused ~s on =
+  if on then Util.write_file ~perm:0o600 (paused_file ~s) (stamp "paused")
+  else try Sys.remove (paused_file ~s) with Sys_error _ -> ()
+
+(* Every live job of this session (not the project's other sessions). *)
+let cancel_all ~s =
+  let tmp = host_tmp () in
+  match live ~s ~tmp with
+  | Error e -> Error ("squeue: " ^ e)
+  | Ok lv -> (
+      match bases_of lv with
+      | [] -> Ok []
+      | ids -> (
+          match run ~tmp ("scancel" :: ids) with
+          | 0, _, _ -> Ok ids
+          | _, _, e -> Error (Printf.sprintf "scancel: %s" (String.trim e))))
 
 (* --- the broker ------------------------------------------------------------------------------ *)
 
@@ -933,7 +1380,7 @@ let broker ~s =
     | Some (Error e) -> log "bad %s: %s" (config_file ~s) e; exit 2
     | None -> log "no %s" (config_file ~s); exit 2
   in
-  log "slurm broker v%d: up to %d CPUs, arrays %%%d, account %s, partitions %s, time %s" version c.max_cpus
+  log "slurm broker v%d: up to %d CPUs (for the project), arrays %%%d, account %s, partitions %s, time %s" version c.max_cpus
     c.array_throttle (Option.value c.account ~default:"(default)")
     (if c.partitions = [] then "(default)" else String.concat "," c.partitions)
     (show_time c.max_time);

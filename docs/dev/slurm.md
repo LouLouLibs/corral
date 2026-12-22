@@ -142,6 +142,35 @@ follow it anywhere). `job-init.sh` expands sbatch's patterns (`%j %A %a
 %x %u %N %n %t %s %%`), defaults to `slurm-%j.out` (`slurm-%A_%a.out`
 for arrays) in the submit directory, and runs the script by its `#!`.
 
+## Guardrails
+
+`guard_refusal` runs before the CPU budget. Its reasons say more than
+"over the budget", and it returns the first one that applies:
+
+1. paused (`$S/slurm/paused`, written by the host only, and read as a
+   directory listing because NFS caches a name's existence);
+2. the array's task count;
+3. memory: required when capped, and per job;
+4. live jobs across the project;
+5. submissions in the last hour (ledger entries);
+6. CPU-hours within the window;
+7. memory held at once.
+
+What the project holds is read like the CPU budget: one `squeue`, with
+each session's `jobs/` dir as a prefix (`project_sessions`: the unnamed
+session and `sessions/*`). Memory held is `$J/mem` (MB × tasks at once,
+written before sbatch); a job without one counts 0. The ledgers of every
+session give the submissions and the CPU-hours. Each entry's `cpuh` is
+the reserve at submit (CPUs × tasks × `--time`). One `sacct -X -o
+JobID,CPUTimeRAW` replaces it with the real use for jobs no longer live,
+and the reserve stands when sacct cannot say.
+
+`ask_reasons` are the soft limits. A job over them passes every check,
+including the post-hold one, and then is simply not released: `$J/approval`
+holds `pending` and the reasons. The agent gets the usual output, plus a
+line on stderr. `approve` (host only: the cage can neither write `$J` nor
+reach `scontrol`) releases it and stamps the file; `deny` cancels it.
+
 ## The job's side
 
 `run-job.sh` (staged per session, host-only) runs on the job's node:
@@ -202,11 +231,12 @@ both jobs in the image on other nodes, 3 of 3 steps; without
 
 ## Not yet
 
-- GPUs (`--gres`), and memory caps (`--mem` is free).
+- GPUs (`--gres`).
 - `salloc` and `srun` outside a job (multi-task or multi-node steps).
 - GPU steps in Snakemake's executor (`--gpus=N` to srun is refused).
 - `sacctmgr`, `sinfo`.
-- Two sessions of one project each have their own budget.
+- Notifying the human of a job that waits for approval outside
+  `corral ls` (a rex pane, say).
 
 ## What the review taught us
 
