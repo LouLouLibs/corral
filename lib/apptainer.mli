@@ -74,6 +74,9 @@ val session_dir_of : state_dir:string -> string option -> string
 val home_dir : opts -> string
 (** The agent's [$HOME] on the host, shared by every session. *)
 
+val home_dir_of : state_dir:string -> string
+(** The same, from the state dir alone. *)
+
 val check_session_name : string -> (string, string) result
 (** A [--session] name, lower-cased: 1-24 of [a-z0-9-], no leading or
     trailing ['-']. It suffixes the hostname, instance and job name. *)

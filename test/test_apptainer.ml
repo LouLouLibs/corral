@@ -1068,8 +1068,94 @@ let test_image_store () =
     (bare |> member "built" = `Null && bare |> member "source" |> member "flake" = `Null);
   check "summary line" (contains id (Image_store.summary m) && contains "feedbeef" (Image_store.summary m))
 
+(* After the job ends (Resume): Slurm states, the shells' directories,
+   agent sessions found in the cage home, and the hook in init.sh. *)
+let test_resume () =
+  check "RUNNING is live" (Resume.is_live_state "RUNNING\n");
+  check "PENDING is live" (Resume.is_live_state "PENDING");
+  check "COMPLETING is not live" (not (Resume.is_live_state "COMPLETING"));
+  check "TIMEOUT is not live" (not (Resume.is_live_state "TIMEOUT"));
+  (match Resume.parse_sacct "TIMEOUT|08:00:12|08:00:00\n" with
+   | Some e -> check "timeout described" (Resume.describe e = "TIMEOUT (time limit 08:00:00)")
+   | None -> failwith "sacct line not parsed");
+  (match Resume.parse_sacct "CANCELLED by 999999999|01:02:03|08:00:00\n" with
+   | Some e ->
+       check "cancel described" (Resume.describe e = "CANCELLED by 999999999 (after 01:02:03)")
+   | None -> failwith "cancel line not parsed");
+  check "empty sacct" (Resume.parse_sacct "\n" = None);
+  let home = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "corral-resume-%d" (Unix.getpid ())) in
+  let write f s =
+    Util.mkdir_p (Filename.dirname f);
+    Util.write_file f s
+  in
+  let touch f t = Unix.utimes f t t in
+  (* Two shells in the same directory, one elsewhere and older. *)
+  let sh = Resume.shells_dir ~home ~session:(Some "s1") in
+  check "shells dir per session" (Filename.basename sh = "shells-s1");
+  write (sh ^ "/101") "/work/a\n"; touch (sh ^ "/101") 1000.;
+  write (sh ^ "/102") "/work/b\n"; touch (sh ^ "/102") 3000.;
+  write (sh ^ "/103") "/work/b\n"; touch (sh ^ "/103") 2000.;
+  check "dirs, newest first, distinct"
+    (Resume.shell_dirs ~home ~session:(Some "s1") = [ "/work/b"; "/work/a" ]);
+  check "no dirs for another session" (Resume.shell_dirs ~home ~session:None = []);
+  (* Claude: projects/<dir>/<uuid>.jsonl; codex: sessions/Y/M/D/rollout-*.jsonl. *)
+  let c1 = "11111111-2222-3333-4444-555555555555" and c2 = "aaaaaaaa-2222-3333-4444-555555555555" in
+  let cf1 = Printf.sprintf "%s/.claude/projects/-work-x/%s.jsonl" home c1 in
+  let cf2 = Printf.sprintf "%s/.claude/projects/-work/%s.jsonl" home c2 in
+  write cf1 "{\"type\":\"summary\"}\n{\"cwd\":\"/work/x\",\"sessionId\":\"1\"}\n{\"cwd\":\"/work/x/sub\"}\n";
+  touch cf1 5000.;
+  write cf2 "{\"cwd\":\"/work\"}\n"; touch cf2 100.;
+  write (home ^ "/.claude/projects/-work-x/notes.txt") "x";
+  let x1 = "01a293a8-b86b-7143-b894-3ae497e96db6" in
+  let xf = Printf.sprintf "%s/.config/codex/sessions/2026/12/20/rollout-2026-12-20T13-33-57-%s.jsonl" home x1 in
+  write xf "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"z\",\"cwd\":\"/work/with space\"}}\n";
+  touch xf 4000.;
+  check "first cwd" (Resume.first_cwd cf1 = Some "/work/x");
+  let ss =
+    Resume.agent_sessions ~home ~since:1000.
+      [ ("claude", ".claude"); ("codex", ".config/codex"); ("gemini", ".gemini") ]
+  in
+  check "only sessions since the job started" (List.length ss = 2);
+  (match ss with
+   | [ c; x ] ->
+       check "claude id" (c.Resume.id = c1 && c.cwd = Some "/work/x");
+       check "claude resume" (Resume.resume_command c = "claude --resume " ^ c1);
+       check "codex id" (x.Resume.id = x1 && x.cwd = Some "/work/with space");
+       check "codex resume" (Resume.resume_command x = "codex resume " ^ x1)
+   | _ -> failwith "unexpected sessions");
+  let items =
+    Resume.note ~restart:[ "corral apptainer --policy /p.ncl --submit" ] ~dirs:[ "/work/b"; "/work/a" ] ~sessions:ss
+  in
+  let lines = Resume.box ~title:"job 7 has ended: TIMEOUT" items in
+  let all = String.concat "\n" lines in
+  check "note: restart" (contains "corral apptainer --policy /p.ncl --submit" all);
+  check "note: where" (contains "│    /work/b" all && contains "you were in" all);
+  check "note: claude line" (contains ("cd /work/x && claude --resume " ^ c1) all);
+  check "note: codex line quoted" (contains "cd '/work/with space' && codex resume" all);
+  check "box: title in the top edge" (contains "╭─ job 7 has ended: TIMEOUT ─" (List.hd lines));
+  (* Closed: every line as wide as the top, right edge drawn. *)
+  let w = Resume.cols (List.hd lines) in
+  check "box: closed, even widths" (List.for_all (fun l -> Resume.cols l = w) lines);
+  check "box: right edge" (List.for_all (fun l -> let n = String.length l in n >= 3 && String.sub l (n - 3) 3 <> " ") lines);
+  (* Narrower terminal: open on the right, nothing cut. *)
+  let narrow = Resume.box ~width:40 ~title:"job 7 has ended: TIMEOUT" items in
+  check "box: open when narrow" (not (contains "╮" (String.concat "" narrow)));
+  check "box: nothing cut" (contains ("claude --resume " ^ c1) (String.concat "\n" narrow));
+  check "box: rules fit" (Resume.cols (List.hd narrow) <= 40 && Resume.cols (List.nth narrow (List.length narrow - 1)) <= 40);
+  ignore (Sys.command ("rm -rf " ^ Filename.quote home));
+  (* init.sh: forgets the last job's shells, and the profile hook
+     comes after ~/.bashrc inside the heredoc. *)
+  let init = Apptainer.init_script (policy ()) in
+  check "init clears shells" (contains Resume.init_clear init);
+  let bashrc = index_of "[ -f ~/.bashrc ] && . ~/.bashrc" init in
+  let hook = index_of "__corral_pwd()" init in
+  check "hook after bashrc" (bashrc >= 0 && hook > bashrc);
+  check "hook before the heredoc ends" (hook < index_of "\nEOF\n" init);
+  bash_n "init with resume hook" init
+
 let cases =
   [ "image-manifest", test_image_manifest;
+    "resume", test_resume;
     "session", test_session;
     "sessions-listing", test_sessions_listing;
  "binds-order", test_binds_order;
