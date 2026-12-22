@@ -152,10 +152,15 @@ let script o =
   p "if [ -s \"$LOCAL/%s\" ]; then cp \"$LOCAL/%s\" \"$W/%s\"; else rm -f \"$W/%s\"; fi\n"
     flake_metadata flake_metadata flake_metadata flake_metadata;
   (* Copy beside the image, then rename: a running session keeps the old
-     file open, where overwriting it in place would pull it from under it. *)
+     file open, where overwriting it in place would pull it from under it.
+     On NFS an open file only survives the rename for the node that has
+     it open: a session on another node gets a bus error at its next
+     page-in. A hard link, IMAGE.prev, keeps the old file on the server
+     until the next install. *)
   p "step \"install $IMAGE\"\n";
   p "mkdir -p \"$(dirname \"$IMAGE\")\"\n";
   p "cp \"$LOCAL/image.sif\" \"$IMAGE.new.$$\"\n";
+  p "if [ -e \"$IMAGE\" ]; then ln -f \"$IMAGE\" \"$IMAGE.prev\" || echo \"could not keep $IMAGE.prev: running sessions on other nodes may break\"; fi\n";
   p "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"\n";
   p "ls -la \"$IMAGE\"\n";
   Option.iter

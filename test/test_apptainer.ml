@@ -930,6 +930,9 @@ let test_image_build () =
   check "renamed over the image"
     (contains "cp \"$LOCAL/image.sif\" \"$IMAGE.new.$$\"" here
      && index_of "cp \"$LOCAL/image.sif\"" here < index_of "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"" here);
+  check "old image kept as a hard link before the rename"
+    (let ln = index_of "ln -f \"$IMAGE\" \"$IMAGE.prev\"" here in
+     ln > index_of "cp \"$LOCAL/image.sif\"" here && ln < index_of "mv -f \"$IMAGE.new.$$\" \"$IMAGE\"" here);
   check "nix on PATH" (contains "bash \"$W/nix-build.sh\" \"$LOCAL\" \"$JOBS\"" here);
   check "build info: mode, sha256 of the SIF, written before the install"
     (contains "\"mode\":\"local\"" here

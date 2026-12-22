@@ -1516,6 +1516,16 @@ let do_apptainer args =
         end
         else begin
           Unix.chmod tmp 0o755;
+          (* Keep the old file as IMAGE.prev: on NFS, sessions on other
+             nodes still read it (see Image_build's install step). *)
+          if Sys.file_exists image then begin
+            let prev = image ^ ".prev" in
+            (try Sys.remove prev with Sys_error _ -> ());
+            try Unix.link image prev
+            with Unix.Unix_error (e, _, _) ->
+              Util.log_warn "could not keep %s (%s): running sessions on other nodes may break" prev
+                (Unix.error_message e)
+          end;
           Unix.rename tmp image;
           write_json (Image_store.sidecar image) m;
           Util.log_info "%s is now build %s" image id;
