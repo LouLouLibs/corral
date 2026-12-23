@@ -91,3 +91,11 @@ val with_terminal_restored : (unit -> int) -> int
     ended it, 127 if it could not start), with the terminal taken back as
     by [with_terminal_restored]. *)
 val run_interactive : string list -> int
+
+val read_untrusted : ?head:bool -> ?max_age:float -> max:int -> string -> (string, string) result
+(** A regular file of ours that the cage may have written: no links, no
+    FIFOs or devices, at most [max] bytes. [head]: the first [max] bytes
+    of a longer file instead of an error. *)
+
+val is_plain : string -> bool
+(** Valid UTF-8 without control characters or bidi marks: safe to print. *)

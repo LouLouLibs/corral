@@ -65,25 +65,29 @@ let shells_dir ~home ~session =
 
 let mtime f = try (Unix.stat f).Unix.st_mtime with Unix.Unix_error _ -> 0.
 
+(* The cage writes all of this, and the host prints it: only real
+   directories and files, small reads, and names safe on a terminal. *)
+let is_dir d = match Unix.lstat d with st -> st.Unix.st_kind = Unix.S_DIR | exception Unix.Unix_error _ -> false
+let entries ~max d =
+  if not (is_dir d) then []
+  else (try Array.to_list (Sys.readdir d) with Sys_error _ -> []) |> List.filteri (fun i _ -> i < max)
+
+let plain_dir p = if p <> "" && p.[0] = '/' && String.length p <= 4096 && Util.is_plain p then Some p else None
+
 let read_first_line f =
-  match open_in f with
-  | exception Sys_error _ -> None
-  | ic ->
-      let l = try Some (String.trim (input_line ic)) with End_of_file -> None in
-      close_in_noerr ic;
-      l
+  match Util.read_untrusted ~max:8192 f with
+  | Error _ -> None
+  | Ok t -> Some (String.trim (List.hd (String.split_on_char '\n' t)))
 
 (* Distinct directories, most recently prompted first. *)
 let shell_dirs ~home ~session =
   let d = shells_dir ~home ~session in
-  let entries = try Array.to_list (Sys.readdir d) with Sys_error _ -> [] in
+  let entries = if is_dir (home ^ "/.corral") then entries ~max:200 d else [] in
   let found =
     List.filter_map
       (fun e ->
         let f = Filename.concat d e in
-        match read_first_line f with
-        | Some p when p <> "" -> Some (mtime f, p)
-        | _ -> None)
+        Option.map (fun p -> (mtime f, p)) (Option.bind (read_first_line f) plain_dir))
       entries
   in
   let sorted = List.sort (fun (a, _) (b, _) -> compare b a) found in
@@ -122,12 +126,9 @@ type agent_session = {
    directory the agent started in, which is the one its resume looks
    sessions up by (Claude keys its projects/ folder on it). *)
 let first_cwd f =
-  match open_in_bin f with
-  | exception Sys_error _ -> None
-  | ic ->
-      let len = min (in_channel_length ic) (256 * 1024) in
-      let head = try really_input_string ic len with _ -> "" in
-      close_in_noerr ic;
+  match Util.read_untrusted ~head:true ~max:(256 * 1024) f with
+  | Error _ -> None
+  | Ok head ->
       let key = "\"cwd\":\"" in
       let kl = String.length key and hl = String.length head in
       let rec find i =
@@ -141,7 +142,7 @@ let first_cwd f =
             if i >= hl then None
             else
               match head.[i] with
-              | '"' -> Some (Buffer.contents b)
+              | '"' -> plain_dir (Buffer.contents b)
               | '\\' when i + 1 < hl ->
                   (match head.[i + 1] with
                    | 'n' -> Buffer.add_char b '\n'
@@ -155,18 +156,17 @@ let first_cwd f =
 let rec files_under ~depth dir =
   if depth < 0 then []
   else
-    match Sys.readdir dir with
-    | exception Sys_error _ -> []
+    match entries ~max:5000 dir with
     | es ->
         List.concat_map
           (fun e ->
             let f = Filename.concat dir e in
-            match (Unix.stat f).Unix.st_kind with
+            match (Unix.lstat f).Unix.st_kind with
             | Unix.S_DIR -> files_under ~depth:(depth - 1) f
             | Unix.S_REG -> [ f ]
             | _ -> []
             | exception Unix.Unix_error _ -> [])
-          (Array.to_list es)
+          es
 
 let is_uuidish s =
   String.length s >= 32
@@ -247,7 +247,7 @@ let note ~restart ~dirs ~sessions =
          :: List.map
               (fun s ->
                 let cd = match s.cwd with Some d -> "cd " ^ shq d ^ " && " | None -> "" in
-                Text (Printf.sprintf "%s%s   (last active %s)" cd (resume_command s) (clock s.last)))
+                Text (Printf.sprintf "%s%s   # last active %s" cd (resume_command s) (clock s.last)))
               sessions)
 
 (* Columns a string takes: UTF-8 code points. *)

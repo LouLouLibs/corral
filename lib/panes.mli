@@ -197,7 +197,7 @@ type config = {
 
 val broker : config -> unit
 (** Runs until the job ends, the session gets another job, or a signal.
-    Exits at once if another broker holds the session's lock. *)
+    Exits if another live broker holds the session's lock ({!Broker_lock}). *)
 
 (** {1 Client and hooks} *)
 

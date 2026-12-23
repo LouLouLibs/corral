@@ -43,6 +43,40 @@ and munge are there, not in the image), with Slurm's per-job variables
 (`SLURM_*`, `SBATCH_*`, ...) removed from the commands' environment;
 `SLURM_CONF` stays.
 
+## One broker, and a crashed node
+
+`$S/slurm/broker.lock` (`lib/broker_lock.ml`, shared with the pane broker)
+allows one broker per session, across hosts: the lock is kept by the NFS
+server. That also means that when a node crashes, its lock stays held
+while the node is down, and every later broker (the job Slurm requeued, or
+the next session) would find it taken. So:
+
+- the holder writes `HOST PID JOB` and `beat EPOCH` in the lock file, again
+  every 5 s;
+- a broker that finds the lock taken watches the file. A new heartbeat
+  means a live holder: the Slurm broker then stands by until that one
+  stops (a job starts its broker only once), the pane broker exits. After
+  90 s without one it deletes the file, locks a new one, and says so in
+  `broker.log`. Only changes count, so the hosts' clocks need not agree.
+  A `stopped` record or an unreadable file is neither life nor death: it
+  looks again;
+- the file is checked again and replaced under a second lock
+  (`broker.lock.takeover`), so two brokers cannot both replace it;
+- a holder checks before each request that the file is still its own, and
+  serves nothing while it cannot tell. One that was only stalled, not
+  dead, stops there. A request it was in the middle of when it froze is
+  still finished: that overlap cannot be excluded without help from Slurm;
+- a broker of corral 0.18.0 or older writes nothing in the lock and would
+  not notice being replaced; its `rep/.alive` is watched instead, for six
+  minutes.
+
+Deleting `broker.lock` by hand therefore stops the running broker.
+
+`corral apptainer slurm status` and the Slurm view of `corral ls` warn when
+the heartbeat is over a minute old. In the cage, a request nobody has
+claimed after 130 s is withdrawn, and the agent told that nothing was
+submitted (a broker would by then refuse it).
+
 ## The mailbox
 
 As for panes (docs/dev/panes.md): `$S/slurm/mbox/{req,rep}` are bind
