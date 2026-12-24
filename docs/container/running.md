@@ -47,7 +47,7 @@ scancel <jobid>                                                          # stop 
 
 Run one session per policy at a time: a second `--submit` shares the first
 one's state dir and instance name. Wait until `squeue` no longer lists the
-job (`slurm.jobName`, else `corral-<hostname>`) before starting the next.
+job (`slurm.jobName`, else the hostname) before starting the next.
 
 ## Host settings: the `apptainer` section
 
@@ -68,7 +68,7 @@ shared policy as it is and merge the section in from a host file next to it:
       time = "08:00:00",
       exclude = [],               # nodes to avoid, e.g. ["node07"]
       excludeLaunchNode = true,   # the default; see below
-      jobName = "corral-myproject",  # as squeue shows it; "" = corral-<hostname>
+      jobName = "myproject",  # as squeue shows it; "" = the hostname
     },
     binds = [
       { source = "/scratch/julia-depots" },
@@ -85,7 +85,8 @@ shared policy as it is and merge the section in from a host file next to it:
 - **`slurm`**: `account`, `partition`, `time`, `gpu` (`--gres`, also
   `--nv`). Empty means the cluster's default; each flag of the same name
   wins. `jobName` (and `--job-name`) names the job in `squeue` and
-  `sacct`; the default is `corral-<guest.hostname>`. `exclude` and
+  `sacct`; the default is `guest.hostname`. The job's comment
+  (`squeue -o %k`) is `corral`, so the name need not say it. `exclude` and
   `excludeLaunchNode` are below.
 - **`binds`**: absolute paths, `target` defaults to `source`. They come after
   the policy's own binds and before `--bind`. An `optional` bind whose
@@ -189,7 +190,7 @@ corral apptainer --policy envs/vm/apptainer.ncl sessions
 - **What is separate:** each named session has its own job (own CPUs,
   memory and time limit), instance, fence and `/etc/corral`, under
   `<stateDir>/apptainer/sessions/NAME/`. The hostname, instance and job
-  name get `-NAME` (`slurm.jobName` too, unless `--job-name` is given),
+  name get `-NAME` (`slurm.jobName` too, unless `--job-name` is given or NAME only repeats it),
   and `$CORRAL_SESSION` is set inside.
 - **What is shared:** `$HOME`, so one agent login serves every session.
   The startup log is per session: `~/.corral/startup-NAME.log`. Startup

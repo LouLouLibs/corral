@@ -120,6 +120,8 @@ abbreviations. Anything outside the table is refused with its name.
 | allowed | job-name, output, error, input, chdir, cpus-per-task, ntasks, ntasks-per-node, nodes (1), mem, mem-per-cpu, time, time-min, partition, account, array, wrap, parsable, quiet, comment, dependency, kill-on-invalid-dep, export (ALL/NONE), open-mode, constraint, tmp, signal, begin, hold, nice, requeue, no-requeue, clusters |
 | refused, with a reason | gres, gpus*, cpus-per-gpu, qos, mail-*, exclusive, wait, nodelist, exclude, uid, gid, reservation, licenses, wckey |
 
+- **comment**: always `corral:<job id of the cage>`, then the one given, so
+  `squeue -o "%i %j %k"` on the host shows which cage a job came from.
 - **account**: forced to `submit.account`, else `slurm.account`, else none
   (the user's default). Another one is refused.
 - **partition**: one of `submit.partitions` (the first is the default),
