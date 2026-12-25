@@ -519,7 +519,12 @@ let ( let* ) = Result.bind
 
 (* [cwd]: the cage directory sbatch ran in. [script]: the script's text
    (None: --wrap). *)
-let plan (c : config) ~known ~cwd ~args ~script =
+let child_comment ~parent comment =
+  "corral"
+  ^ (match parent with Some id when id <> "" -> ":" ^ id | _ -> "")
+  ^ match comment with Some c when String.trim c <> "" -> " " ^ c | _ -> ""
+
+let plan ?parent (c : config) ~known ~cwd ~args ~script =
   let err fmt = Printf.ksprintf (fun m -> Error m) fmt in
   let* opts, ops, script_args = parse_args ~cmd:"sbatch" args in
   let* () =
@@ -709,7 +714,8 @@ let plan (c : config) ~known ~cwd ~args ~script =
       "--nodes=1"; kv "time" (show_time time) ]
     @ opt "partition" partition @ opt "account" c.account @ opt "array" array
     @ opt "mem" mem @ opt "mem-per-cpu" mem_per_cpu @ opt "tmp" tmp @ opt "constraint" constraint_
-    @ opt "signal" signal @ opt "begin" begin_ @ opt "nice" nice @ opt "comment" comment
+    @ opt "signal" signal @ opt "begin" begin_ @ opt "nice" nice
+    @ [ kv "comment" (child_comment ~parent comment) ]
     @ opt "dependency" dependency @ opt "kill-on-invalid-dep" kill_dep @ opt "time-min" time_min
     @ (if has "hold" then [ "--hold" ] else [])
     @ (if has "requeue" then [ "--requeue" ] else [])
@@ -1061,7 +1067,7 @@ let handle ~s (c : config) ~tmp (r : request) =
   | Error e, _ -> fail (Printf.sprintf "%s: corral: squeue failed, so this cage's jobs cannot be checked: %s" r.cmd e)
   | Ok (lv, plv), "sbatch" -> (
       let bases = bases_of lv in
-      match (plan c ~known:(bases @ history) ~cwd:r.cwd ~args:r.args ~script:r.script, usage ~at_once plv) with
+      match (plan ?parent:(Sys.getenv_opt "SLURM_JOB_ID") c ~known:(bases @ history) ~cwd:r.cwd ~args:r.args ~script:r.script, usage ~at_once plv) with
       | Error e, _ -> fail e
       | _, Error e -> fail ("sbatch: refused by corral: " ^ e)
       | Ok p, Ok u -> (

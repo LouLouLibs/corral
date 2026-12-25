@@ -21,7 +21,7 @@ shared base. Use `| force` to replace an explicit value.
 
 ```nickel
 (import "microvm.ncl") & {
-  apptainer.slurm.jobName | force = "corral-myproj",
+  apptainer.slurm.jobName | force = "myproj",
   apptainer.panes.enable = true,
 }
 ```

@@ -137,6 +137,10 @@ on another node: write the job as if it ran here.
   **%d** tasks at once (`--array=...%%%d` is added); `--time` at most
   **%s** (also the default)%s. Over the limit, sbatch refuses: ask the
   user first, do not split the job to get around it.
+- Give every job a clear `--job-name`: what it does, in a few words
+  (`fit-yields-1990`, not `test2` or `job.sh`). Leave out the project and
+  "corral": the comment (`corral:JOBID`, added for you) already links it
+  to this cage. A `--comment` of yours is kept after that.
 - Run one small job first, check its output and its real use (`sacct -j ID
   -o JobID,Elapsed,MaxRSS,TotalCPU`), and size the rest from it.
 - `squeue` and `sacct` show only the jobs submitted from here; `scancel`

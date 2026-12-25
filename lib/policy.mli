@@ -203,7 +203,7 @@ type apptainer = {
           node (e.g. an interactive desktop job's), so the cage does not
           compete with it. *)
   job_name : string option;
-      (** [sbatch --job-name]; [None] = [corral-<guest.hostname>]. *)
+      (** [sbatch --job-name]; [None] = [guest.hostname]. *)
   binds : apptainer_bind list;
   site_env : (string * string) list;
   build : image_build;

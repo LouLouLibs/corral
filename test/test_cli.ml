@@ -543,10 +543,37 @@ let test_cli_apptainer_session () =
   in
   if rc <> 0 then failwith ("apptainer --session --print failed: " ^ se);
   assert_b "job name gets the session" (contains "#SBATCH --job-name=corral-proj-east\n" so);
+  assert_b "the comment says corral" (contains "#SBATCH --comment=corral\n" so);
   assert_b "instance gets the session" (contains "NAME='corral-proj-east'" so);
   assert_b "hostname gets the session" (contains "'--hostname' 'proj-east'" so);
   assert_b "state under sessions/east" (contains "/apptainer/sessions/east/job-%j.log" so);
   assert_b "home is the shared one" (contains "/apptainer/home:/home/" so);
+  (* A session that only repeats the job's name adds nothing to it. *)
+  let write_name n =
+    let oc = open_out host in
+    output_string oc
+      ("(import \"microvm.ncl\") & { guest.hostname | force = \"proj\",\n\
+       \  apptainer = { image = \"/images/tools.sif\"" ^ n ^ " } }\n");
+    close_out oc
+  in
+  let header session =
+    let rc, so, se =
+      spawn_main ~env_overrides:env
+        ([ "apptainer"; "--policy"; host; "--no-exclude-launch-node"; "--print" ] @ session)
+    in
+    if rc <> 0 then failwith ("apptainer --print failed: " ^ se);
+    so
+  in
+  write_name ", slurm.jobName = \"MyProj\"";
+  let so = header [ "--session"; "myproj" ] in
+  assert_b "a session named as the job is not repeated" (contains "#SBATCH --job-name=MyProj\n" so);
+  assert_b "the instance still has it" (contains "NAME='corral-proj-myproj'" so);
+  write_name "";
+  assert_b "the default is the hostname" (contains "#SBATCH --job-name=proj\n" (header []));
+  assert_b "the default with a session"
+    (contains "#SBATCH --job-name=proj-east\n" (header [ "--session"; "east" ]));
+  assert_b "--job-name is taken as given"
+    (contains "#SBATCH --job-name=X\n" (header [ "--session"; "east"; "--job-name"; "X" ]));
   let rc, _, se =
     spawn_main ~env_overrides:env [ "apptainer"; "--policy"; host; "--session"; "a/b"; "--print" ]
   in
