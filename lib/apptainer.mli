@@ -128,6 +128,9 @@ val init_script : Policy.t -> string
     the in-cage egress relay, builds each agent's config dir in [$HOME],
     runs [startup.commands], marks the session ready, then sleeps. *)
 
+val job_comment : string
+(** [sbatch --comment] of the jobs corral submits itself: ["corral"]. *)
+
 val job_script : ?is_file:(string -> bool) -> ?corral:string -> Policy.t -> opts -> string
 (** The Slurm job: [#SBATCH] header from [resources] and [opts], the
     host-side egress proxy, [apptainer instance run], then a wait that

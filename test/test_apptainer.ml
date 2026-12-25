@@ -607,6 +607,15 @@ let test_slurm () =
        check "default time" (List.mem "--time=1-00:00:00" p.sbatch_args);
        check "one node" (List.mem "--nodes=1" p.sbatch_args)
    | Error e -> failwith e);
+  let comment ?parent args =
+    match B.plan ?parent c ~known:[] ~cwd:"/work" ~args ~script:(Some "#!/bin/bash\n") with
+    | Ok p -> List.filter (String.starts_with ~prefix:"--comment=") p.sbatch_args
+    | Error e -> [ e ]
+  in
+  check "comment names the cage's job" (comment ~parent:"77" [ "job.sh" ] = [ "--comment=corral:77" ]);
+  check "comment keeps the job's own"
+    (comment ~parent:"77" [ "--comment=rule fit"; "job.sh" ] = [ "--comment=corral:77 rule fit" ]);
+  check "comment without a parent" (comment [ "job.sh" ] = [ "--comment=corral" ]);
   (match plan ~script:(Some script) [ "-c"; "3"; "job.sh"; "arg1" ] with
    | Ok p ->
        check "cmdline wins" (p.cpus = 3 && List.mem "--cpus-per-task=3" p.sbatch_args);
@@ -754,7 +763,7 @@ let test_slurm () =
   check "job without broker" (not (contains "slurm-broker" (Apptainer.job_script (policy ()) o)));
   (* instructions *)
   let ins = Render.instructions ~backend:Render.Apptainer ~agent:on.agent on in
-  check "instructions" (contains "## Slurm jobs" ins && contains "10 CPUs" ins);
+  check "instructions" (contains "## Slurm jobs" ins && contains "10 CPUs" ins && contains "`--job-name`" ins);
   check "no instructions when off" (not (contains "## Slurm jobs" (Render.instructions ~backend:Render.Apptainer ~agent:(policy ()).agent (policy ()))));
   (* policy round trip *)
   let u = { Policy.no_submit with sub_enable = true; sub_max_cpus = 6; sub_partitions = [ "a"; "b" ]; sub_account = Some "x" } in

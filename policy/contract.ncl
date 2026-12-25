@@ -323,7 +323,9 @@
         # (say, an interactive desktop job's), so the cage gets its own.
         excludeLaunchNode | Bool | default = true,
         # The Slurm job name, as squeue and sacct show it. "" =
-        # corral-<guest.hostname>.
+        # guest.hostname. No need for "corral" in it: the job's comment
+        # (squeue %k) says so, and a job sent from the cage has
+        # "corral:<the cage's job id>".
         jobName | String | default = "",
         # Slurm jobs from the cage (docs/dev/slurm.md): sbatch, squeue,
         # scancel and sacct in the cage ask a broker outside, which runs

@@ -617,7 +617,8 @@ Run a policy as an Apptainer instance under Slurm instead of a microVM.
                      cancel-all its jobs
   --session NAME     a further session of the same project, in its own
                      job (e.g. one per worktree). Hostname, instance and
-                     job name get -NAME; $HOME is shared, so one agent
+                     job name get -NAME (the job name not when NAME
+                     only repeats it); $HOME is shared, so one agent
                      login serves all. Give it to shell too.
   --print-policy     print the policy as JSON, exported through this
                      binary's contract: what mkImage { policy = ...; }
@@ -693,7 +694,7 @@ Options (each overrides the policy's apptainer section):
                      passed to sbatch
   --gpu GRES         sbatch --gres (e.g. gpu:1); also adds --nv
   --job-name NAME    sbatch --job-name (else slurm.jobName, else
-                     corral-<guest.hostname>)
+                     guest.hostname); the job's comment is "corral"
   --exclude NODES    sbatch --exclude, comma-separated; added to the
                      policy's slurm.exclude
   --no-exclude-launch-node
@@ -1108,6 +1109,7 @@ let do_apptainer args =
         { p with egress = { p.egress with mode = m } }
   in
   let p = fully_resolve { p with project } in
+  let base_hostname = p.guest.hostname in
   (* A named session is told apart everywhere it shows: the prompt's
      hostname, the instance, the job name. *)
   let p =
@@ -1125,6 +1127,18 @@ let do_apptainer args =
      over $CORRAL_IMAGE. *)
   let a = p.apptainer in
   let ( |? ) x y = match x with Some _ -> x | None -> y in
+  (* What the job is, without "corral": the job's comment says that.
+     --job-name is taken as given; otherwise a session adds its name,
+     unless that only repeats the job's. *)
+  let base_job_name =
+    Option.value (!job_name |? a.job_name |? base_hostname) ~default:"corral"
+  in
+  let session_job_name =
+    match !job_name, !session with
+    | None, Some n when String.lowercase_ascii n <> String.lowercase_ascii base_job_name ->
+        base_job_name ^ "-" ^ n
+    | _ -> base_job_name
+  in
   let image_or_die () =
     match !image |? a.image |? Sys.getenv_opt "CORRAL_IMAGE" with
     | Some i when i <> "" -> i
@@ -1180,13 +1194,7 @@ let do_apptainer args =
         (match !mode with
          | `Attach _ | `Shell | `Sessions | `Slurm _ | `Print_policy | `Local -> []
          | _ -> Lazy.force exclude);
-      (* --job-name is taken as given; the policy's gets the session's
-         suffix, as the default (the instance) already has it. *)
-      job_name =
-        (match !job_name, a.job_name, !session with
-         | (Some _ as j), _, _ -> j
-         | None, Some j, Some n -> Some (j ^ "-" ^ n)
-         | None, j, _ -> j);
+      job_name = Some session_job_name;
       session = !session;
       extra_binds = policy_binds @ !extra }
   in
@@ -1722,7 +1730,7 @@ let do_apptainer args =
     let submit = !mode = `Submit in
     let slurm =
       let o k v = Option.to_list (Option.map (fun v -> (k, v)) v) in
-      [ ("job-name", Option.value (!job_name |? a.job_name) ~default:instance ^ "-image") ]
+      [ ("job-name", base_job_name ^ "-image"); ("comment", Apptainer.job_comment) ]
       @ o "account" (!account |? a.account)
       @ o "partition" (!partition |? a.partition)
       @ (match (if submit then Lazy.force exclude else []) with [] -> [] | l -> [ ("exclude", String.concat "," l) ])

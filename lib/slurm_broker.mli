@@ -139,10 +139,15 @@ type plan = {
   quiet : bool;
 }
 
+val child_comment : parent:string option -> string option -> string
+(** [sbatch --comment] of a job from the cage: [corral:PARENT], the cage's
+    own job id, then the comment it was given. *)
+
 val plan :
-  config -> known:string list -> cwd:string -> args:string list -> script:string option -> (plan, string) result
+  ?parent:string -> config -> known:string list -> cwd:string -> args:string list -> script:string option -> (plan, string) result
 (** What to submit, or why not (an sbatch-style message). [known]: the
-    cage's job ids, the only ones a dependency may name. *)
+    cage's job ids, the only ones a dependency may name. [parent]: the
+    cage's own job id, for {!child_comment}. *)
 
 val over_budget : config -> used:int -> plan -> string option
 
