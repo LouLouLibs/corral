@@ -235,3 +235,50 @@ let run_interactive argv =
           Sys.set_signal Sys.sigint prev_int;
           Sys.set_signal Sys.sigquit prev_quit)
         wait
+
+(* A file the cage may have written: never through a link, never a FIFO or
+   a device, and at most [max] bytes ([head]: the first [max] of a longer
+   one). lstat the name, open it, and check it is the same inode. *)
+let read_untrusted ?(head = false) ?max_age:age ~max path =
+  match Unix.lstat path with
+  | exception Unix.Unix_error _ -> Error "unreadable"
+  | lst when lst.st_kind <> Unix.S_REG -> Error "not a regular file"
+  | lst -> (
+      match Unix.openfile path [ Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC ] 0 with
+      | exception Unix.Unix_error _ -> Error "unreadable"
+      | fd ->
+          Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
+          let st = Unix.fstat fd in
+          if st.st_kind <> Unix.S_REG || st.st_ino <> lst.st_ino || st.st_dev <> lst.st_dev then
+            Error "not a regular file"
+          else if st.st_uid <> Unix.getuid () then Error "not ours"
+          else if st.st_size > max && not head then Error "too large"
+          else if match age with Some a -> Unix.gettimeofday () -. st.st_mtime > a | None -> false then
+            Error "stale"
+          else begin
+            let size = min st.st_size max in
+            let buf = Bytes.create size in
+            let rec go off =
+              if off < size then
+                let n = Unix.read fd buf off (size - off) in
+                if n = 0 then off else go (off + n)
+              else off
+            in
+            Ok (Bytes.sub_string buf 0 (go 0))
+          end)
+
+(* Text that is safe to print: UTF-8 with no control characters (C0, DEL,
+   C1), which a terminal would obey, nor marks that reorder the line. *)
+let is_plain s =
+  let n = String.length s in
+  let rec go i =
+    i >= n
+    ||
+    let d = String.get_utf_8_uchar s i in
+    let c = Uchar.to_int (Uchar.utf_decode_uchar d) in
+    Uchar.utf_decode_is_valid d
+    && not (c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200e && c <= 0x200f)
+            || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+    && go (i + Uchar.utf_decode_length d)
+  in
+  go 0

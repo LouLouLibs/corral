@@ -152,8 +152,8 @@ to carry on:
 │    /work                                                                         │
 │                                                                                  │
 │  then, in the cage, resume                                                       │
-│    cd /work/worktree.main && claude --resume 0f1e2d3c-...   (last active 15:48)  │
-│    cd /work && codex resume 01a2...   (last active 14:02)                        │
+│    cd /work/worktree.main && claude --resume 0f1e2d3c-...   # last active 15:48  │
+│    cd /work && codex resume 01a2...   # last active 14:02                        │
 │                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -348,9 +348,13 @@ apptainer.slurm.submit = {
 - **Hard limits refuse** the job before it reaches Slurm, with a message
   that tells the agent what to change (a shorter `--time`, an array instead
   of many jobs) or to ask you.
+- **Checked twice:** the job is submitted held, and every limit is checked
+  again with the CPUs Slurm really gives it and with what other sessions
+  submitted meanwhile. Over a limit, it is cancelled.
 - **CPU-hours** are charged at submit as the worst case: CPUs × tasks ×
   `--time`. Once a job has ended, it counts what `sacct` says it used. A job
   that gives no `--time` is charged the whole `maxTime`.
+- **`--mem=0`** (the whole node, to Slurm) is always refused.
 - **Memory:** with `maxMem` or `maxMemPerJob` set, a job must ask for memory
   (`--mem` or `--mem-per-cpu`) unless `defaultMem` gives it some.
 - **`askAbove`:** a job over any threshold is submitted held. The agent is
@@ -362,9 +366,9 @@ apptainer.slurm.submit = {
 - the project's jobs from the cage, with the ones waiting for approval
   highlighted;
 - the budget used against each limit;
-- the broker's last refusals.
+- the broker's last refusals, and a warning when the broker itself is down.
 
-Its keys are `a` approve (release), `n` cancel the job, `p` pause or resume
+Its keys are `a` approve (release; asks first), `n` cancel the job, `p` pause or resume
 the session's submissions, and `X` cancel all its jobs. The same actions
 work without the table:
 

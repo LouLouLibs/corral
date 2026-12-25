@@ -395,32 +395,7 @@ let is_real_dir dir = match Unix.lstat dir with st -> st.st_kind = Unix.S_DIR | 
 (* A regular file of ours, not a link, at most [max] bytes, at most
    [max_age] seconds old. No O_NOFOLLOW in Unix: lstat the name, open it,
    and check the open file is the same inode. *)
-let read_untrusted ?max_age:age ~max path =
-  match Unix.lstat path with
-  | exception Unix.Unix_error _ -> Error "unreadable"
-  | lst when lst.st_kind <> Unix.S_REG -> Error "not a regular file"
-  | lst -> (
-      match Unix.openfile path [ Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC ] 0 with
-      | exception Unix.Unix_error _ -> Error "unreadable"
-      | fd ->
-          Fun.protect ~finally:(fun () -> Unix.close fd) @@ fun () ->
-          let st = Unix.fstat fd in
-          if st.st_kind <> Unix.S_REG || st.st_ino <> lst.st_ino || st.st_dev <> lst.st_dev then
-            Error "not a regular file"
-          else if st.st_uid <> Unix.getuid () then Error "not ours"
-          else if st.st_size > max then Error "too large"
-          else if match age with Some a -> Unix.gettimeofday () -. st.st_mtime > a | None -> false then
-            Error "stale"
-          else begin
-            let buf = Bytes.create st.st_size in
-            let rec go off =
-              if off < st.st_size then
-                let n = Unix.read fd buf off (st.st_size - off) in
-                if n = 0 then off else go (off + n)
-              else off
-            in
-            Ok (Bytes.sub_string buf 0 (go 0))
-          end)
+let read_untrusted = Util.read_untrusted ?head:None
 
 (* Write [text] to a new file in the host-only [work] dir (O_EXCL: never
    through an existing name), then rename it over [dir]/[name]. rename
@@ -492,7 +467,7 @@ let block_exists block =
 (* [back]: the pane to focus again once this one closes, "" for none.
    [edit_dir]: an `edit` pane's host dir, holding the file its editor
    works on; "" for a cage pane. *)
-type pane = { pid : string; label : string; nonce : string; created : float; back : string; edit_dir : string }
+type pane = { pid : string; label : string; nonce : string; created : float; back : string; edit_dir : string; edit_file : string }
 
 let state_to_json panes =
   `Assoc
@@ -503,7 +478,8 @@ let state_to_json panes =
            (fun p ->
              `Assoc
                [ "id", `String p.pid; "label", `String p.label; "nonce", `String p.nonce;
-                 "created", `Float p.created; "back", `String p.back; "edit_dir", `String p.edit_dir ])
+                 "created", `Float p.created; "back", `String p.back; "edit_dir", `String p.edit_dir;
+                 "edit_file", `String p.edit_file ])
            panes) ]
 
 let state_of_json j =
@@ -516,7 +492,8 @@ let state_of_json j =
               let created = match assoc "created" p with Some (`Float f) -> f | _ -> 0. in
               let back = match assoc "back" p with Some (`String b) when is_name b -> b | _ -> "" in
               let edit_dir = match assoc "edit_dir" p with Some (`String d) -> d | _ -> "" in
-              Some { pid; label; nonce; created; back; edit_dir }
+              let edit_file = match assoc "edit_file" p with Some (`String f) -> f | _ -> "" in
+              Some { pid; label; nonce; created; back; edit_dir; edit_file }
           | _ -> None)
         ps
   | _ -> []
@@ -602,33 +579,40 @@ let log fmt =
       Printf.eprintf "%02d:%02d:%02d %s\n%!" t.tm_hour t.tm_min t.tm_sec m)
     fmt
 
-(* Take the session's broker lock, or None when another broker holds it.
-   The state dir is on NFS with server-side locks (local_lock=none), so
-   the lock holds across hosts. *)
-let take_lock ~s =
-  Util.mkdir_p ~perm:0o700 (host_dir ~s);
-  let fd = Unix.openfile (lock_file ~s) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o600 in
-  match Unix.lockf fd Unix.F_TLOCK 0 with
-  | () ->
-      let me = Printf.sprintf "%s %d\n" (Unix.gethostname ()) (Unix.getpid ()) in
-      Unix.ftruncate fd 0;
-      ignore (Unix.write_substring fd me 0 (String.length me));
-      Some fd
-  | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EACCES), _, _) -> Unix.close fd; None
-
 (* `edit` files, under the host-only panes dir. *)
 let edit_root ~s = Filename.concat (host_dir ~s) "edit"
 
-(* An edit dir holds one file, written by the broker. *)
+(* Edits that could not be handed back, for the human to pick up. *)
+let kept_root ~s = Filename.concat (host_dir ~s) "edit-kept"
+let kept_days = 7.
+
+(* An edit dir holds the file the broker wrote, and what the editor put
+   next to it (backups, swap files). *)
 let rm_edit_dir dir =
   (try Array.iter (fun f -> try Unix.unlink (Filename.concat dir f) with Unix.Unix_error _ -> ()) (Sys.readdir dir)
    with Sys_error _ -> ());
   try Unix.rmdir dir with Unix.Unix_error _ -> ()
 
-let edit_file_name p =
-  match try Sys.readdir p.edit_dir with Sys_error _ -> [||] with
-  | [| f |] -> f
-  | _ -> "edit.txt"
+(* Move an edit dir out of the way instead of deleting it. *)
+let keep_edit_dir ~s dir =
+  if Sys.file_exists dir then begin
+    let root = kept_root ~s in
+    let dst = Filename.concat root (Filename.basename dir) in
+    match Util.mkdir_p ~perm:0o700 root; Unix.rename dir dst; Unix.utimes dst 0. 0. with
+    | () -> log "edited text kept in %s" dst
+    | exception e -> log "edited text left in %s (%s)" dir (Printexc.to_string e)
+  end
+
+let sweep_kept ~s =
+  let root = kept_root ~s in
+  Array.iter
+    (fun d ->
+      let dir = Filename.concat root d in
+      match Unix.lstat dir with
+      | st when Unix.gettimeofday () -. st.st_mtime > kept_days *. 86400. -> rm_edit_dir dir
+      | _ -> ()
+      | exception Unix.Unix_error _ -> ())
+    (try Sys.readdir root with Sys_error _ -> [||])
 
 let broker (c : config) =
   let s = c.s in
@@ -637,7 +621,14 @@ let broker (c : config) =
     else match Sys.getenv_opt "EDITOR" with Some e when String.trim e <> "" -> e | _ -> "vi"
   in
   Random.self_init ();
-  (match take_lock ~s with Some _ -> () | None -> log "another broker holds %s" (lock_file ~s); exit 0);
+  Util.mkdir_p ~perm:0o700 (host_dir ~s);
+  let lock =
+    match
+      Broker_lock.acquire ~old_beat:(Filename.concat (rep_dir ~s) alive_name) ~log:(log "%s") (lock_file ~s)
+    with
+    | Some l -> l
+    | None -> log "another broker holds %s" (lock_file ~s); exit 0
+  in
   List.iter
     (fun d -> Util.mkdir_p ~perm:0o700 d)
     [ req_dir ~s; rep_dir ~s; work_dir ~s; bus_dir ~s ];
@@ -663,9 +654,10 @@ let broker (c : config) =
            with _ -> [])
        | None -> [])
   in
-  (* Editors from before a restart are gone with their text. *)
+  (* Editors from before a restart: nobody waits for their text now. *)
+  sweep_kept ~s;
   Array.iter
-    (fun d -> rm_edit_dir (Filename.concat (edit_root ~s) d))
+    (fun d -> keep_edit_dir ~s (Filename.concat (edit_root ~s) d))
     (try Sys.readdir (edit_root ~s) with Sys_error _ -> [||]);
   let save () =
     let tmp = state_file ~s ^ ".tmp" in
@@ -675,10 +667,10 @@ let broker (c : config) =
   save ();
   (* A pane that has closed: forget it, and hand the focus back to the
      pane it was opened from (only focus: nothing is typed there). *)
-  let gone p =
+  let gone ?(keep = false) p =
     panes := List.filter (fun x -> x.pid <> p.pid) !panes;
     save ();
-    if p.edit_dir <> "" then rm_edit_dir p.edit_dir;
+    if p.edit_dir <> "" then if keep then keep_edit_dir ~s p.edit_dir else rm_edit_dir p.edit_dir;
     log "closed %s" p.pid;
     if p.back <> "" then ignore (rex [ "focus"; p.back ])
   in
@@ -695,7 +687,7 @@ let broker (c : config) =
           (fun p ->
             if (p.edit_dir = "" || now -. p.created > 600.)
                && (not (List.mem p.pid live)) && block_exists p.pid = `No
-            then gone p)
+            then gone ~keep:true p)
           !panes
   in
   let find t =
@@ -787,12 +779,12 @@ let broker (c : config) =
                   match assoc "block_ids" j with
                   | Some (`List (`String pid :: _)) when is_name pid ->
                       let label = Option.value label ~default:"" in
-                      let back, edit_dir =
+                      let back, edit_dir, edit_file =
                         match edit with
-                        | Some (dir, _) -> (Option.value from ~default:c.home_pane, dir)
-                        | None -> ("", "")
+                        | Some (dir, file) -> (Option.value from ~default:c.home_pane, dir, Filename.basename file)
+                        | None -> ("", "", "")
                       in
-                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday (); back; edit_dir } ];
+                      panes := !panes @ [ { pid; label; nonce; created = Unix.gettimeofday (); back; edit_dir; edit_file } ];
                       save ();
                       log "opened %s %s" pid label;
                       reply_ok ~id [ "pane", `String pid; "label", `String label ]
@@ -825,14 +817,14 @@ let broker (c : config) =
             | `Unknown -> reply_err ~id Rex "rex did not answer"
             | `No ->
                 (* An editor that has quit: its file, as it left it. *)
-                let text =
-                  if p.edit_dir = "" then []
+                let text, keep =
+                  if p.edit_dir = "" then ([], false)
                   else
-                    match read_untrusted ~max:max_text (Filename.concat p.edit_dir (edit_file_name p)) with
-                    | Ok t -> [ "text", `String t ]
-                    | Error e -> log "edit %s: %s" p.pid e; []
+                    match read_untrusted ~max:max_text (Filename.concat p.edit_dir p.edit_file) with
+                    | Ok t -> ([ "text", `String t ], false)
+                    | Error e -> log "edit %s: %s" p.pid e; ([ "edit_error", `String e ], true)
                 in
-                gone p;
+                gone ~keep p;
                 reply_ok ~id ([ "open", `Bool false ] @ text)))
     | Send { target; text; submit } ->
         guarded ~id target (fun p ->
@@ -886,6 +878,7 @@ let broker (c : config) =
     List.iter
       (fun id ->
         let name = id ^ ".json" in
+        if Broker_lock.keep lock = Broker_lock.Ours then
         let claimed = Filename.concat work ("req-" ^ name) in
         match Unix.rename (Filename.concat (req_dir ~s) name) claimed with
         | exception Unix.Unix_error _ -> ()
@@ -962,8 +955,12 @@ let broker (c : config) =
   Sys.set_signal Sys.sigterm (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sigint (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sighup Sys.Signal_ignore;
-  let tick = ref 0 and unknown = ref 0 in
+  let tick = ref 0 and unknown = ref 0 and lost = ref false in
   while not !stop do
+    (match Broker_lock.keep lock with
+    | Broker_lock.Lost -> lost := true; stop := true
+    | Unsure -> ()
+    | Ours ->
     (try
        alive ();
        serve ();
@@ -980,12 +977,20 @@ let broker (c : config) =
              incr unknown;
              if !unknown >= 20 then (log "squeue failed 20 times in a row"; stop := true)
        end
-     with e -> log "error: %s" (Printexc.to_string e));
+     with e -> log "error: %s" (Printexc.to_string e)));
     incr tick;
     if not !stop then try Unix.sleepf 0.2 with Unix.Unix_error (Unix.EINTR, _, _) -> ()
   done;
-  (try Unix.unlink (Filename.concat (rep_dir ~s) alive_name) with Unix.Unix_error _ -> ());
-  log "broker: stopped"
+  (* Replaced: the mailbox and its .alive are the new broker's. *)
+  let hold = if !lost then Broker_lock.Lost else Broker_lock.keep ~every:0. lock in
+  if hold = Broker_lock.Lost then log "broker: another broker replaced the lock; stopped"
+  else begin
+    (* Not when unsure: it may be a successor's, and goes stale by itself. *)
+    if hold = Broker_lock.Ours then
+      (try Unix.unlink (Filename.concat (rep_dir ~s) alive_name) with Unix.Unix_error _ -> ());
+    Broker_lock.release lock;
+    log "broker: stopped"
+  end
 
 (* --- the client: /etc/corral/bin/corral-pane -------------------------------------------------- *)
 
@@ -1209,16 +1214,19 @@ case "$verb" in
     pane=$(call "$(jq -nc --arg f "$CORRAL_PANE" --rawfile t "$f" --arg n "$(basename "$f")" \
                     '{verb:"edit",from:$f,text:$t,name:$n}')" 2>/dev/null | jq -r '.pane // empty')
     [ -n "$pane" ] || local_ed "$@"
-    # Until the editor has quit: then its text replaces the file's. Exit 0
-    # either way: claude and codex drop the edit on a non-zero exit.
+    # Until the editor has quit: then its text replaces the file's. claude
+    # and codex drop the edit on a non-zero exit: only when it is lost.
     fails=0
     while sleep 0.4; do
       if o=$(call "$(jq -nc --arg t "$pane" '{verb:"check",target:$t}')" 2>/dev/null); then
         fails=0
         [ "$(jq -r '.open' <<<"$o")" = true ] && continue
         if jq -e 'has("text")' <<<"$o" >/dev/null; then
-          jq -j '.text' <<<"$o" > "$f.corral-edit" && cat "$f.corral-edit" > "$f"
-          rm -f "$f.corral-edit"
+          tmp=$(mktemp) || die "edit: mktemp failed; $f is unchanged"
+          jq -j '.text' <<<"$o" > "$tmp" && cat "$tmp" > "$f" || { rm -f "$tmp"; die "edit: could not write $f"; }
+          rm -f "$tmp"
+        elif jq -e 'has("edit_error")' <<<"$o" >/dev/null; then
+          die "edit: the edited text could not be read back ($(jq -r '.edit_error' <<<"$o")); $f is unchanged. The text is kept on the host: see panes/broker.log there"
         fi
         break
       else

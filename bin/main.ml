@@ -1236,7 +1236,7 @@ let do_apptainer args =
   let shell_hint = hint_with "shell" in
   (* The pane broker (docs/dev/panes.md) runs on this host, the user's
      rex host, for the session's whole job. Started detached; a broker
-     that finds the session's lock taken exits at once, so starting one
+     that finds a live one holding the session's lock exits, so starting one
      per `shell` is harmless. *)
   let abs_policy = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
   let start_broker ~pane =
@@ -1265,6 +1265,18 @@ let do_apptainer args =
             Unix._exit 127
         | _ -> Unix._exit 0)
     | child -> ignore (Unix.waitpid [] child)
+  in
+  (* How to end the session's job [id]. A session started with --attach-to
+     runs as one step of someone else's allocation: scancel of the job
+     would end all of it. *)
+  let stop_command id =
+    let read f = Option.map String.trim (Util.read_file_opt (s ^ "/" ^ f)) in
+    if id = "none" then Printf.sprintf "apptainer instance stop %s" instance
+    else if Sys.file_exists (s ^ "/attached") then
+      match read "job.step" with
+      | Some st when st <> "" -> Printf.sprintf "scancel %s.%s   (its step: scancel %s would end the whole allocation)" id st id
+      | _ -> Printf.sprintf "srun --overlap --jobid %s apptainer instance stop %s" id instance
+    else Printf.sprintf "scancel %s" id
   in
   let open_shell () =
     let id =
@@ -1395,17 +1407,7 @@ let do_apptainer args =
       Util.log_info "left the session running (%s%s)"
         (if id = "none" then "instance " ^ instance else "job " ^ id) node;
       Util.log_info "  back in: %s" shell_hint;
-      (* A session started with --attach-to runs as one step of someone
-         else's allocation: scancel of the job would end all of it. *)
-      let stop =
-        if id = "none" then Printf.sprintf "apptainer instance stop %s" instance
-        else if Sys.file_exists (s ^ "/attached") then
-          match read "job.step" with
-          | Some st when st <> "" -> Printf.sprintf "scancel %s.%s   (its step: scancel %s would end the whole allocation)" id st id
-          | _ -> Printf.sprintf "srun --overlap --jobid %s apptainer instance stop %s" id instance
-        else Printf.sprintf "scancel %s" id
-      in
-      Util.log_info "  stop:    %s" stop;
+      Util.log_info "  stop:    %s" (stop_command id);
       exit rc
   in
   (* What `corral ls` reads to list this session without the policy. *)
@@ -1851,7 +1853,7 @@ let do_apptainer args =
                Util.log_warn "session %s already has job %s (%s)" (Option.value !session ~default:"default") id st;
                Util.log_warn "  into it:  %s" shell_hint;
                if not (Unix.isatty Unix.stdin) then (
-                 Util.log_error "not submitting a second job; scancel %s first" id;
+                 Util.log_error "not submitting a second job; stop this one first: %s" (stop_command id);
                  exit 1);
                prerr_string "Submit a second job for this session anyway? [y/N] ";
                flush stderr;

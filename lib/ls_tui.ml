@@ -152,7 +152,7 @@ let row_line st cols r =
 
 module B = Slurm_broker
 
-type slurm_confirm = Deny of string | Cancel_all
+type slurm_confirm = Approve of { id : string; name : string; why : string } | Deny of string | Cancel_all
 
 type slurm_view = {
   sv_row : row;
@@ -193,6 +193,17 @@ let budget_lines (st : B.status) =
           (opt_i g.max_array_tasks) c.array_throttle
           (if asks = [] then "never" else String.concat ", " asks) ]
 
+(* Only when something is wrong: a broker that crashed with its node, or
+   that ended while the session's record remains. *)
+let broker_warning (st : B.status) =
+  match st.st_broker with
+  | Broker_lock.Beating age when age > 60. ->
+      Some
+        (Printf.sprintf "BROKER NOT ANSWERING: last heartbeat %s ago; sbatch and squeue in the cage fail (see slurm/broker.log)"
+           (B.show_time (int_of_float age)))
+  | Stopped -> Some "Broker stopped: sbatch and squeue in the cage do not work until the session's job runs again"
+  | Beating _ | Unknown -> None
+
 let job_columns : (string * int * (B.job_row -> string)) list =
   [ ("JOB", 10, fun j -> j.B.j_id);
     ("SESSION", 12, fun j -> j.B.j_session);
@@ -211,6 +222,7 @@ let job_cell w f j = fit (w + pad) (fit w (f j))
 let slurm_lines ~width (st : B.status) =
   let hdr = String.concat "" (List.map (fun (h, w, _) -> fit (w + pad) h) job_columns) in
   [ (if st.st_paused then "PAUSED: sbatch from this session is refused (resume to allow)" else "") ]
+  @ Option.to_list (broker_warning st)
   @ budget_lines st @ [ "" ]
   @ (if st.st_jobs = [] then [ "no live jobs" ]
      else
@@ -246,6 +258,16 @@ let stop_command r =
   | Vm id -> Some [ "corral"; "down"; id ]
   | Cage_session c -> Cage.stop_argv c
 
+(* The cursor stays on its job, not on its row: a refresh between looking
+   and pressing a key must not put another job under it. -1 (nothing)
+   when that job is gone; the first job when there was none before. *)
+let cursor_after ~(before : B.job_row list) ~(after : B.job_row list) cursor =
+  if before = [] then 0
+  else
+    match if cursor < 0 then None else List.nth_opt before cursor with
+    | None -> -1
+    | Some j -> Option.value (List.find_index (fun k -> k.B.j_id = j.B.j_id) after) ~default:(-1)
+
 let render_slurm ~width ~height (sv : slurm_view) message =
   let b = Buffer.create 8192 in
   let add s = Buffer.add_string b s; Buffer.add_string b "\027[K\r\n" in
@@ -256,9 +278,10 @@ let render_slurm ~width ~height (sv : slurm_view) message =
     ^ (if st.st_paused then "   " ^ paint danger_st "PAUSED" else "")
     ^ paint dim_st "   budget shared by the project's sessions");
   add "";
+  Option.iter (fun w -> add (paint danger_st ("  " ^ fit (width - 2) w))) (broker_warning st);
   List.iter (fun l -> add (paint count_st ("  " ^ l))) (budget_lines st);
   add "";
-  let room = max 1 (height - 16) in
+  let room = max 1 (height - 17) in
   if st.st_jobs = [] then add (paint dim_st "  No live jobs from this project's cages.")
   else begin
     add
@@ -287,6 +310,9 @@ let render_slurm ~width ~height (sv : slurm_view) message =
   end;
   add "";
   (match sv.sv_confirm with
+   | Some (Approve { id; name; why }) ->
+       add (paint warn_st ("  " ^ fit (width - 2) (Printf.sprintf "Approve job %s (%s: %s)? It starts when Slurm has room." id name why)));
+       add ("  " ^ paint key_st "y" ^ paint dim_st " approve it   any other key: leave it held")
    | Some (Deny id) ->
        add (paint danger_st (Printf.sprintf "  Cancel job %s? This runs: scancel %s" id id));
        add ("  " ^ paint key_st "y" ^ paint dim_st " cancel it   any other key: keep")
@@ -451,8 +477,10 @@ let run ~self ~load =
     (match !v.mode with
      | Slurm sv ->
          let st = B.status ~s:sv.sv_dir in
-         let n = List.length st.st_jobs in
-         v := { !v with mode = Slurm { sv with sv_status = st; sv_cursor = max 0 (min sv.sv_cursor (n - 1)) } }
+         let c = cursor_after ~before:sv.sv_status.st_jobs ~after:st.st_jobs sv.sv_cursor in
+         if c < 0 && sv.sv_cursor >= 0 && sv.sv_status.st_jobs <> [] then
+           v := { !v with message = "the selected job is gone; j/k to select another" };
+         v := { !v with mode = Slurm { sv with sv_status = st; sv_cursor = c } }
      | _ -> ());
     last := Unix.gettimeofday ();
     clamp ()
@@ -462,7 +490,7 @@ let run ~self ~load =
     v := { !v with mode = Slurm { sv with sv_confirm = None }; message = msg };
     refresh ()
   in
-  let selected_job sv = List.nth_opt sv.sv_status.st_jobs sv.sv_cursor in
+  let selected_job sv = if sv.sv_cursor < 0 then None else List.nth_opt sv.sv_status.st_jobs sv.sv_cursor in
   let selected () = List.nth_opt (visible !v) !v.cursor in
   let draw () =
     let width, height = term_size () in
@@ -507,6 +535,9 @@ let run ~self ~load =
               match !v.mode, k with
               | Slurm ({ sv_confirm = Some c; _ } as sv), Char ('y' | 'Y') -> (
                   match c with
+                  | Approve { id; _ } ->
+                      slurm_do sv ("approve " ^ id) (fun () ->
+                          Result.map (fun () -> "job " ^ id ^ " approved and released") (B.approve ~s:sv.sv_dir id))
                   | Deny id ->
                       slurm_do sv ("cancel " ^ id) (fun () ->
                           Result.map (fun () -> "job " ^ id ^ " cancelled") (B.deny ~s:sv.sv_dir id))
@@ -527,9 +558,8 @@ let run ~self ~load =
               | Slurm _, Char 'r' -> refresh ()
               | Slurm sv, Char 'a' -> (
                   match selected_job sv with
-                  | Some { B.j_id; j_pending_approval = Some _; _ } ->
-                      slurm_do sv ("approve " ^ j_id) (fun () ->
-                          Result.map (fun () -> "job " ^ j_id ^ " approved and released") (B.approve ~s:sv.sv_dir j_id))
+                  | Some { B.j_id; j_name; j_pending_approval = Some why; _ } ->
+                      v := { !v with mode = Slurm { sv with sv_confirm = Some (Approve { id = j_id; name = j_name; why }) } }
                   | Some j -> v := { !v with message = "job " ^ j.B.j_id ^ " is not waiting for approval" }
                   | None -> ())
               | Slurm sv, Char 'n' -> (

@@ -669,6 +669,11 @@ let plan (c : config) ~known ~cwd ~args ~script =
     | None, None -> (
         match c.guard.default_mem with Some d -> (Some d, mem_mb d) | None -> (None, None))
   in
+  let* () =
+    if mem_job = Some 0 then
+      err "sbatch: refused by corral: a memory of 0 means the whole node to Slurm. Give the size the job needs, e.g. --mem=4G."
+    else Ok ()
+  in
   let* tmp = check "tmp" size "a size, e.g. 10G" in
   let* constraint_ =
     check "constraint" (charset (fun c -> alnum c || String.contains "_&|,()[]*!:.-" c)) "a node feature list"
@@ -970,11 +975,12 @@ let parse_cputime out =
       | _ -> acc)
     [] (String.split_on_char '\n' out)
 
-(* CPU-hours charged within the window: a live job its reserve (the worst
+(* CPU-hours charged within the window, and by every live job however
+   long ago it was submitted: a live job its reserve (the worst
    case), a finished one what sacct says it used, or its reserve when
    sacct cannot say. [sacct] runs the query. *)
 let cpu_hours_charged ~sacct ~now ~window ~live_bases ledger =
-  let recent = List.filter (fun e -> now -. e.at < float window) ledger in
+  let recent = List.filter (fun e -> List.mem e.id live_bases || now -. e.at < float window) ledger in
   let finished = List.filter (fun e -> not (List.mem e.id live_bases)) recent in
   let used = if finished = [] then [] else sacct (List.map (fun e -> e.id) finished) in
   List.fold_left
@@ -985,15 +991,40 @@ let cpu_hours_charged ~sacct ~now ~window ~live_bases ledger =
       else match List.assoc_opt e.id used with Some secs -> float secs /. 3600. | None -> e.cpuh)
     0. recent
 
-let held_now ~s ~sacct ~window ~project_live =
+(* A job's worst-case CPU-hours, written in its dir before sbatch. *)
+let cpuh_held dir =
+  Option.value (Option.bind (Util.read_file_opt (dir ^ "/cpuh")) (fun t -> float_of_string_opt (String.trim t))) ~default:0.
+
+(* [before]: only jobs with a lower id. Of two jobs submitted at the same
+   moment by two sessions, the later one always sees the earlier, so the
+   earlier need not count the later: one of them gets in, not neither. *)
+let held_now ?before ~s ~sacct ~window ~project_live () =
+  let counts id = match (before, int_opt id) with Some b, Some i -> i < b | Some _, None -> false | None, _ -> true in
+  let project_live = List.filter (fun (b, _, _) -> counts b) project_live in
   let bases = bases_of project_live in
   let dirs = List.sort_uniq compare (List.map (fun (_, _, d) -> d) project_live) in
   let now = Unix.gettimeofday () in
-  let ledger = project_ledger ~s in
+  let ledger = List.filter (fun e -> counts e.id) (project_ledger ~s) in
+  (* Live, but not in the ledger yet: another session's broker is between
+     its sbatch and its ledger. *)
+  let unlisted =
+    List.filter_map (fun (b, _, d) -> if List.exists (fun e -> e.id = b) ledger then None else Some (b, d)) project_live
+    |> List.sort_uniq compare
+  in
   { h_jobs = List.length bases;
     h_mem_mb = List.fold_left (fun a d -> a + mem_held d) 0 dirs;
-    h_submits_hour = List.length (List.filter (fun e -> now -. e.at < 3600.) ledger);
-    h_cpu_hours = cpu_hours_charged ~sacct ~now ~window ~live_bases:bases ledger }
+    h_submits_hour = List.length (List.filter (fun e -> now -. e.at < 3600.) ledger) + List.length unlisted;
+    h_cpu_hours =
+      cpu_hours_charged ~sacct ~now ~window ~live_bases:bases ledger
+      +. List.fold_left (fun a (_, d) -> a +. cpuh_held d) 0. unlisted }
+
+(* The plan with the CPUs Slurm gives the job ([mine], over its tasks at
+   once), when they are more than it asked for. *)
+let with_cpus (p : plan) ~mine =
+  if mine <= p.cost || p.cost <= 0 then p
+  else
+    { p with cost = mine; cpus = mine / max 1 p.at_once;
+             cpu_hours = p.cpu_hours *. float mine /. float p.cost }
 
 (* --- handling one request -------------------------------------------------------------------- *)
 
@@ -1045,7 +1076,7 @@ let handle ~s (c : config) ~tmp (r : request) =
           let refusal =
             match
               guard_refusal c ~paused
-                (held_now ~s ~sacct:(sacct_cputime ~tmp) ~window:c.guard.cpu_hours_window ~project_live:plv)
+                (held_now ~s ~sacct:(sacct_cputime ~tmp) ~window:c.guard.cpu_hours_window ~project_live:plv ())
                 p
             with
             | Some e -> Some e
@@ -1060,6 +1091,7 @@ let handle ~s (c : config) ~tmp (r : request) =
               Util.write_file ~perm:0o600 (jobdir ^ "/at_once") (string_of_int p.at_once ^ "\n");
               Util.write_file ~perm:0o600 (jobdir ^ "/mem")
                 (string_of_int (Option.value p.mem_mb ~default:0 * p.at_once) ^ "\n");
+              Util.write_file ~perm:0o600 (jobdir ^ "/cpuh") (Printf.sprintf "%.4f\n" p.cpu_hours);
               Util.write_file ~perm:0o700 (jobdir ^ "/script") p.script;
               let batch = jobdir ^ "/batch.sh" in
               Util.write_file ~perm:0o700 batch (batch_script ~runner:c.runner ~jobdir p);
@@ -1077,13 +1109,19 @@ let handle ~s (c : config) ~tmp (r : request) =
               | 0, out, e -> (
                   match job_base (String.trim out) with
                   | Some id when id = String.trim out -> (
-                      (try
-                         save_ledger ~s
-                           ({ id; name = p.job_name; at = Unix.gettimeofday (); cpuh = p.cpu_hours } :: ledger)
-                       with ex -> Printf.eprintf "ledger: %s\n%!" (Printexc.to_string ex));
+                      let at = Unix.gettimeofday () in
+                      let record l =
+                        try save_ledger ~s l
+                        with ex -> Printf.eprintf "ledger: %s\n%!" (Printexc.to_string ex)
+                      in
+                      let charge cpuh = record ({ id; name = p.job_name; at; cpuh } :: ledger) in
+                      charge p.cpu_hours;
                       (try Util.write_file ~perm:0o600 (jobdir ^ "/job.id") (id ^ "\n") with _ -> ());
+                      let asked = p.cost in
                       let cancel why =
                         let rc, _, ce = run ~tmp [ "scancel"; id ] in
+                        (* Refused: not a submission that counts. *)
+                        if rc = 0 then record ledger;
                         fail
                           (if rc = 0 then Printf.sprintf "sbatch: refused by corral: %s; job %s is cancelled." why id
                            else
@@ -1100,17 +1138,39 @@ let handle ~s (c : config) ~tmp (r : request) =
                             else
                               match usage ~at_once lv' with
                               | Error e -> Error e
-                              | Ok u' -> Ok (Option.value ~default:p.cost (List.assoc_opt id u'), total u'))
+                              | Ok u' -> Ok (Option.value ~default:p.cost (List.assoc_opt id u'), total u', lv'))
+                      in
+                      (* From here on, with the CPUs Slurm really gives. *)
+                      let p = match check with Ok (mine, _, _) -> with_cpus p ~mine | Error _ -> p in
+                      charge p.cpu_hours;
+                      (* Every limit again, not only the CPUs: another
+                         session may have submitted since the first look. *)
+                      let again =
+                        match check with
+                        | Error _ -> None
+                        | Ok (_, _, lv') ->
+                            guard_refusal c ~paused:false
+                              (held_now ?before:(int_opt id) ~s ~sacct:(sacct_cputime ~tmp)
+                                 ~window:c.guard.cpu_hours_window ~project_live:lv' ())
+                              p
                       in
                       match check with
                       | Error why -> cancel ("the budget could not be checked: " ^ why)
-                      | Ok (mine, all) when all > c.max_cpus ->
+                      | Ok (mine, all, _) when all > c.max_cpus ->
                           cancel
                             (Printf.sprintf
                                "Slurm gives this job %d CPUs (asked: %d; more usually means its memory per CPU), \
                                 and the cage's jobs would hold %d of the %d it may use. Ask your human, or ask \
                                 for less memory per CPU"
-                               mine p.cost all c.max_cpus)
+                               mine asked all c.max_cpus)
+                      | Ok _ when again <> None ->
+                          let why = Option.get again and pre = "sbatch: refused by corral: " in
+                          let n = String.length pre in
+                          cancel
+                            (if String.starts_with ~prefix:pre why then
+                               String.sub why n (String.length why - n) |> String.trim
+                               |> fun m -> if String.ends_with ~suffix:"." m then String.sub m 0 (String.length m - 1) else m
+                             else why)
                       | Ok _ when ask_reasons c p <> [] ->
                           (* Over a soft limit: it stays held until the human
                              approves it on the host (corral ls). The cage
@@ -1226,6 +1286,7 @@ type status = {
   st_jobs : job_row list;
   st_used_cpus : int;
   st_held : held;
+  st_broker : Broker_lock.state;
   st_refusals : string list; (* the broker's last refusals, newest last *)
 }
 
@@ -1300,7 +1361,8 @@ let status ~s =
   let window = match config with Some c -> c.guard.cpu_hours_window | None -> 86400 in
   { st_config = config; st_paused = Sys.file_exists (paused_file ~s); st_jobs = jobs;
     st_used_cpus = List.fold_left (fun a j -> a + j.j_cpus) 0 jobs;
-    st_held = held_now ~s ~sacct:(sacct_cputime ~tmp) ~window ~project_live;
+    st_held = held_now ~s ~sacct:(sacct_cputime ~tmp) ~window ~project_live ();
+    st_broker = Broker_lock.state ~old_beat:(Filename.concat (rep_dir ~s) alive_name) (lock_file ~s);
     st_refusals = last_refusals ~s }
 
 let find_jobdir ~s id =
@@ -1362,18 +1424,18 @@ let log fmt =
       Printf.eprintf "%02d:%02d:%02d %s\n%!" t.tm_hour t.tm_min t.tm_sec m)
     fmt
 
-let take_lock ~s =
-  let fd = Unix.openfile (lock_file ~s) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o600 in
-  match Unix.lockf fd Unix.F_TLOCK 0 with
-  | () -> Some fd
-  | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EACCES), _, _) -> Unix.close fd; None
-
 let max_age = 120.
 
 let broker ~s =
   Random.self_init ();
   List.iter (fun d -> Util.mkdir_p ~perm:0o700 d) (host_dirs ~s);
-  (match take_lock ~s with Some _ -> () | None -> log "another broker holds %s" (lock_file ~s); exit 0);
+  let lock =
+    match
+      Broker_lock.acquire ~wait:true ~old_beat:(Filename.concat (rep_dir ~s) alive_name) ~log:(log "%s") (lock_file ~s)
+    with
+    | Some l -> l
+    | None -> log "another broker holds %s" (lock_file ~s); exit 0
+  in
   let c =
     match Option.map (fun t -> config_of_json (Yojson.Safe.from_string t)) (Util.read_file_opt (config_file ~s)) with
     | Some (Ok c) -> c
@@ -1391,6 +1453,7 @@ let broker ~s =
   let serve () =
     List.iter
       (fun id ->
+        if Broker_lock.keep lock = Broker_lock.Ours then
         let claimed = Filename.concat work ("req-" ^ id) in
         match Unix.rename (Filename.concat (req_dir ~s) (id ^ ".req")) claimed with
         | exception Unix.Unix_error _ -> ()
@@ -1435,18 +1498,30 @@ let broker ~s =
   Sys.set_signal Sys.sigterm (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sigint (Sys.Signal_handle (fun _ -> stop := true));
   Sys.set_signal Sys.sighup Sys.Signal_ignore;
-  let tick = ref 0 in
+  let tick = ref 0 and lost = ref false in
   while not !stop do
+    (match Broker_lock.keep lock with
+    | Broker_lock.Lost -> lost := true; stop := true
+    | Unsure -> ()
+    | Ours ->
     (try
        if !tick mod 25 = 0 then alive ();
        serve ();
        if !tick mod 1500 = 1499 then sweep ()
-     with e -> log "error: %s" (Printexc.to_string e));
+     with e -> log "error: %s" (Printexc.to_string e)));
     incr tick;
     if not !stop then try Unix.sleepf 0.2 with Unix.Unix_error (Unix.EINTR, _, _) -> ()
   done;
-  (try Unix.unlink (Filename.concat (rep_dir ~s) alive_name) with Unix.Unix_error _ -> ());
-  log "slurm broker: stopped"
+  (* Replaced: the mailbox and its .alive are the new broker's. *)
+  let hold = if !lost then Broker_lock.Lost else Broker_lock.keep ~every:0. lock in
+  if hold = Broker_lock.Lost then log "slurm broker: another broker replaced the lock; stopped"
+  else begin
+    (* Not when unsure: it may be a successor's, and goes stale by itself. *)
+    if hold = Broker_lock.Ours then
+      (try Unix.unlink (Filename.concat (rep_dir ~s) alive_name) with Unix.Unix_error _ -> ());
+    Broker_lock.release lock;
+    log "slurm broker: stopped"
+  end
 
 (* --- the shims: /etc/corral/bin/{sbatch,squeue,scancel,sacct} ---------------------------------- *)
 
@@ -1515,8 +1590,14 @@ field() { printf '%s %d\n%s\n' "$1" "${#2}" "$2"; }
 [ -n "${tmp:-}" ] && rm -f "$tmp"
 mv "$req" "$D/req/$id.req" || die "cannot post the request"
 rep="$D/rep/$id.rep"
-for _ in $(seq 1500); do
+for i in $(seq 1500); do
   [ -f "$rep" ] && break
+  # Not claimed in 130 s: the broker is down or busy, and would now refuse
+  # it as too old. The broker claims by renaming, so a request we can still delete
+  # was never read.
+  if [ "$i" = 650 ] && unlink "$D/req/$id.req" 2>/dev/null; then
+    die "the Slurm broker did not take this request in 130 s (down, or busy). It is withdrawn: nothing was submitted or changed. If it happens again, ask your human to run 'corral apptainer ... slurm status' on the host"
+  fi
   sleep 0.2
 done
 if [ ! -f "$rep" ]; then

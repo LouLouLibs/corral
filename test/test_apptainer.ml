@@ -408,6 +408,33 @@ let test_panes () =
          for the script's #! line. *)
       ("bash" :: client :: args)
   in
+  (* edit through a broker (a stand-in): the text comes back into the
+     file, next to files that are not touched; a text that could not be
+     read back is an error, and the file is left alone. *)
+  (let pd = Filename.concat dir "fake-panes" and f = Filename.concat dir "notes" in
+   List.iter (fun d -> Util.mkdir_p (pd ^ d)) [ "/req"; "/rep" ];
+   let fake last =
+     Printf.sprintf
+       {|cd %s; date +%%s > rep/.alive; for _ in $(seq 100); do for q in req/*.json; do [ -f "$q" ] || continue; id=$(jq -r .id "$q")
+case $(jq -r .verb "$q") in edit) a='"pane":"block:9"' ;; *) a='%s' ;; esac; rm "$q"
+printf '{"v":%d,"id":"%%s","ok":true,%%s}' "$id" "$a" > t && mv t "rep/$id.json"; done; sleep 0.05; done|}
+       (Filename.quote pd) last Panes.version
+   in
+   let edit last =
+     Util.write_file f "before";
+     Util.write_file (f ^ ".corral-edit") "mine";
+     let pid = Unix.create_process "bash" [| "bash"; "-c"; fake last |] Unix.stdin Unix.stdout Unix.stderr in
+     Unix.sleepf 0.3;
+     let code, _ =
+       run_capture ~env:[| "CORRAL_PANES_DIR=" ^ pd; "CORRAL_PANE=block:1"; "PATH=" ^ Sys.getenv "PATH" |]
+         [ "bash"; client; "edit"; f ]
+     in
+     Unix.kill pid Sys.sigkill; ignore (Unix.waitpid [] pid);
+     check "edit leaves other files alone" (Util.read_file (f ^ ".corral-edit") = "mine");
+     (code, Util.read_file f)
+   in
+   check "edit: text back" (edit {|"open":false,"text":"after"|} = (0, "after"));
+   check "edit: lost text is an error" (edit {|"open":false,"edit_error":"too large"|} = (1, "before")));
   (* edit with no pane broker: $EDITOR right here, on the file. *)
   (let ed = Filename.concat dir "fake-editor" and f = Filename.concat dir "msg.md" in
    Util.write_file ~perm:0o755 ed "#!/bin/sh\necho edited > \"$1\"\n";
@@ -1156,6 +1183,17 @@ let test_slurm_guard () =
   ok "under job cap" ~h:{ idle with h_jobs = 2 } small;
   no "rate" ~h:{ idle with h_submits_hour = 5 } "last hour" small;
   no "cpu hours" ~h:{ idle with h_cpu_hours = 99.5 } "CPU-hours" small;
+  (* 0 is the whole node to Slurm: refused, asked for or by default. *)
+  List.iter
+    (fun a ->
+      match B.plan c ~known:[] ~cwd:"/work" ~args:[ a; "job.sh" ] ~script:(Some "#!/bin/sh\n") with
+      | Error e -> check (a ^ ": " ^ e) (contains "whole node" e)
+      | Ok _ -> failwith (a ^ " accepted"))
+    [ "--mem=0"; "--mem=0G"; "--mem=00"; "--mem-per-cpu=0"; "--mem-per-cpu=0K" ];
+  (* Slurm gives more CPUs than asked: charged and judged on those. *)
+  let more = B.with_cpus small ~mine:6 in
+  check "real CPUs" (more.cost = 6 && more.cpus = 6 && more.cpu_hours = 6. && B.ask_reasons c more <> []);
+  check "as asked: unchanged" (B.with_cpus small ~mine:1 = small);
   let big_array = plan [ "--array=0-199"; "-t"; "0:10:00"; "job.sh" ] in
   check "array tasks counted" (big_array.tasks = 200 && big_array.at_once = 2);
   no "array cap" "200 tasks" big_array;
@@ -1201,6 +1239,8 @@ let test_slurm_guard () =
       [ e "10" (now -. 10.) 50.; e "11" (now -. 10.) 3.; e "12" (now -. 10.) 20.; e "13" (now -. 90000.) 99. ]
   in
   check (Printf.sprintf "cpu hours charged %.1f" charged) (charged = 2. +. 3. +. 20.);
+  check "a live job older than the window stays charged"
+    (B.cpu_hours_charged ~sacct:(fun _ -> []) ~now ~window:86400 ~live_bases:[ "13" ] [ e "13" (now -. 90000.) 99. ] = 99.);
   (* project sessions *)
   let root = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "corral-proj-%d" (Unix.getpid ())) in
   Util.mkdir_p (root ^ "/sessions/b");
@@ -1212,6 +1252,16 @@ let test_slurm_guard () =
   Util.mkdir_p jd;
   Util.write_file (jd ^ "/at_once") "2\n";
   Util.write_file (jd ^ "/mem") "4096\n";
+  (* Another session's job, live but not in its ledger yet; and the tie
+     between two jobs submitted at once: the later counts the earlier. *)
+  Util.write_file (jd ^ "/cpuh") "12.5\n";
+  let held ?before () =
+    B.held_now ?before ~s:(root ^ "/sessions/b") ~sacct:(fun _ -> []) ~window:86400 ~project_live:[ ("900", 1, jd) ] ()
+  in
+  let h = held () in
+  check "unlisted live job counted" (h.h_jobs = 1 && h.h_mem_mb = 4096 && h.h_submits_hour = 1 && h.h_cpu_hours = 12.5);
+  check "later job sees it" ((held ~before:901 ()).h_jobs = 1);
+  check "earlier job does not" (held ~before:899 () = idle);
   Util.write_file (jd ^ "/approval") "pending\n50 array tasks (ask above 10)\n";
   let rows =
     B.parse_status_lines ~sessions:(B.project_sessions ~s:root)
@@ -1226,7 +1276,7 @@ let test_slurm_guard () =
   (* corral ls: the Slurm view renders, the plain lines too *)
   let st =
     { B.st_config = Some c; st_paused = true; st_jobs = rows; st_used_cpus = 6;
-      st_held = { idle with h_jobs = 1; h_mem_mb = 4096 }; st_refusals = [ "12:00:00 -> 1 sbatch: refused by corral: x" ] }
+      st_held = { idle with h_jobs = 1; h_mem_mb = 4096 }; st_broker = Broker_lock.Unknown; st_refusals = [ "12:00:00 -> 1 sbatch: refused by corral: x" ] }
   in
   let cage =
     { Cage.backend = Cage.Apptainer; dir = "/s"; project = "/p/myproject"; session = None; instance = "i";
@@ -1242,9 +1292,158 @@ let test_slurm_guard () =
   check "view: budget" (contains "CPUs 6/16" screen && contains "jobs 1/3" screen);
   check "view: waiting job" (contains "WAITING: 50 array tasks" screen);
   check "view: confirm deny" (contains "Cancel job 900?" screen);
+  let ask = Ls_tui.Approve { id = "900"; name = "n"; why = "50 array tasks" } in
+  let screen' =
+    Ls_tui.render ~width:160 ~height:40
+      { v with mode = Ls_tui.Slurm { sv_row = row; sv_dir = "/s"; sv_status = st; sv_cursor = 0; sv_confirm = Some ask } }
+  in
+  check "view: confirm approve" (contains "Approve job 900 (n: 50 array tasks)?" screen');
+  let j = List.hd rows in
+  let a = { j with B.j_id = "1" } and b = { j with B.j_id = "2" } and c' = { j with B.j_id = "3" } in
+  check "cursor follows its job" (Ls_tui.cursor_after ~before:[ a; b; c' ] ~after:[ b; c' ] 1 = 0);
+  check "job gone: nothing selected" (Ls_tui.cursor_after ~before:[ a; b; c' ] ~after:[ a; c' ] 1 = -1);
+  check "still nothing" (Ls_tui.cursor_after ~before:[ a; c' ] ~after:[ a; c' ] (-1) = -1);
   check "view: refusals" (contains "Last refusals" screen);
   let plain = String.concat "\n" (Ls_tui.slurm_lines ~width:200 st) in
-  check "plain: paused + job" (contains "PAUSED" plain && contains "900" plain)
+  check "plain: paused + job" (contains "PAUSED" plain && contains "900" plain);
+  let plain_with b = String.concat "\n" (Ls_tui.slurm_lines ~width:200 { st with st_broker = b }) in
+  check "plain: dead broker" (contains "BROKER NOT ANSWERING" (plain_with (Broker_lock.Beating 3600.)));
+  check "plain: live broker" (not (contains "BROKER" (plain_with (Broker_lock.Beating 4.))));
+  check "plain: stopped broker" (contains "Broker stopped" (plain_with Broker_lock.Stopped))
+
+(* The brokers' lock: a live holder is left alone, one that holds the lock
+   without a heartbeat (a crashed node, as NFS shows it) is replaced, and
+   notices. The holders are child processes: POSIX locks do not conflict
+   within one process. *)
+let test_broker_lock () =
+  let module L = Broker_lock in
+  let dir = Filename.temp_dir "corral-lock" "" in
+  let path = dir ^ "/broker.lock" and old_beat = dir ^ "/.alive" in
+  let quiet _ = () in
+  let spawn f =
+    let r, w = Unix.pipe () in
+    match Unix.fork () with
+    | 0 -> Unix.close r; (try f (fun () -> ignore (Unix.write_substring w "x" 0 1)) with _ -> ()); Unix._exit 9
+    | pid ->
+        Unix.close w;
+        check "child ready" (Unix.read r (Bytes.create 1) 0 1 = 1);
+        Unix.close r;
+        pid
+  in
+  let reap pid = (try Unix.kill pid Sys.sigkill with _ -> ()); ignore (Unix.waitpid [] pid) in
+  let take ?(log = quiet) () = L.acquire ~stale_after:0.6 ~poll:0.1 ~old_beat ~log path in
+  let live =
+    spawn (fun ready ->
+        match take () with
+        | None -> ()
+        | Some l -> ready (); while L.keep ~every:0.05 l = L.Ours do Unix.sleepf 0.02 done)
+  in
+  check "live holder kept" (take () = None);
+  check "beating" (match L.state path with L.Beating a -> a < 5. | _ -> false);
+  (* Killed on a host that is up: the lock is free, no wait. *)
+  reap live;
+  (match take () with
+   | Some l ->
+       L.release l;
+       check "released" (L.state path = L.Stopped)
+   | None -> failwith "a killed holder's lock was not free");
+  (* Holds the lock, silent: replaced; once awake it must stop. *)
+  let stalled =
+    spawn (fun ready ->
+        match take () with
+        | None -> ()
+        | Some l ->
+            ready ();
+            Unix.sleepf 2.;
+            Unix._exit (if L.keep ~every:0. l = L.Lost then 0 else 1))
+  in
+  let said = ref "" in
+  (match take ~log:(fun m -> said := m) () with
+   | Some l ->
+       check "names the dead holder" (contains (string_of_int stalled) !said);
+       check "new holder keeps it" (L.keep ~every:0. l = L.Ours);
+       check "stalled holder stops" (snd (Unix.waitpid [] stalled) = Unix.WEXITED 0);
+       check "and leaves ours alone" (L.keep ~every:0. l = L.Ours);
+       L.release l
+   | None -> failwith "a silent holder was not replaced");
+  (* A broker of corral <= 0.18.0: an empty lock file, .alive replaced. *)
+  let old_broker ~beats =
+    Sys.remove path;
+    spawn (fun ready ->
+        let fd = Unix.openfile path [ Unix.O_RDWR; Unix.O_CREAT ] 0o600 in
+        Unix.lockf fd Unix.F_TLOCK 0;
+        Util.write_file old_beat "1";
+        ready ();
+        while true do
+          if beats then begin
+            Util.write_file (old_beat ^ ".tmp") "1";
+            Unix.rename (old_beat ^ ".tmp") old_beat
+          end;
+          Unix.sleepf 0.05
+        done)
+  in
+  let o = old_broker ~beats:true in
+  check "old live broker kept" (take () = None);
+  check "old lock: state unknown" (L.state path = L.Unknown);
+  reap o;
+  let o = old_broker ~beats:false in
+  (match take () with Some l -> L.release l | None -> failwith "a dead old broker was not replaced");
+  reap o;
+  (* A holder that stops while somebody waits is not a live one. *)
+  let stopping =
+    spawn (fun ready ->
+        match take () with
+        | None -> ()
+        | Some l ->
+            ready ();
+            let until = Unix.gettimeofday () +. 0.15 in
+            while Unix.gettimeofday () < until do ignore (L.keep ~every:10. l); Unix.sleepf 0.02 done;
+            L.release l;
+            Unix._exit 0)
+  in
+  (match take () with Some l -> L.release l | None -> failwith "gave up on a broker that was stopping");
+  reap stopping;
+  (* Standing by: a live holder is waited for, however long it takes. *)
+  let live =
+    spawn (fun ready ->
+        match take () with
+        | None -> ()
+        | Some l ->
+            ready ();
+            let until = Unix.gettimeofday () +. 1.2 in
+            while Unix.gettimeofday () < until do ignore (L.keep ~every:0.05 l); Unix.sleepf 0.02 done;
+            Unix._exit 0)
+  in
+  let t0 = Unix.gettimeofday () in
+  (match L.acquire ~stale_after:0.6 ~poll:0.1 ~wait:true ~log:quiet path with
+   | Some l -> check "stood by" (Unix.gettimeofday () -. t0 > 0.8); L.release l
+   | None -> failwith "wait gave up");
+  reap live;
+  (* Many brokers find the same dead lock: one gets it. *)
+  let dead = spawn (fun ready -> match take () with None -> () | Some _ -> ready (); Unix.sleepf 60.) in
+  let racers =
+    List.init 6 (fun _ ->
+        match Unix.fork () with
+        | 0 ->
+            (match take () with
+             | None -> Unix._exit 1
+             | Some l ->
+                 let until = Unix.gettimeofday () +. 2. in
+                 let ok = ref true in
+                 while Unix.gettimeofday () < until do
+                   if L.keep ~every:0.05 l <> L.Ours then ok := false;
+                   Unix.sleepf 0.02
+                 done;
+                 Unix._exit (if !ok then 0 else 2))
+        | pid -> pid)
+  in
+  let codes = List.map (fun p -> match snd (Unix.waitpid [] p) with Unix.WEXITED c -> c | _ -> 9) racers in
+  reap dead;
+  check
+    ("one winner, never displaced: " ^ String.concat " " (List.map string_of_int codes))
+    (List.length (List.filter (( = ) 0) codes) = 1 && List.for_all (fun c -> c < 2) codes);
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
+
 (* After the job ends (Resume): Slurm states, the shells' directories,
    agent sessions found in the cage home, and the hook in init.sh. *)
 let test_resume () =
@@ -1319,6 +1518,25 @@ let test_resume () =
   check "box: open when narrow" (not (contains "╮" (String.concat "" narrow)));
   check "box: nothing cut" (contains ("claude --resume " ^ c1) (String.concat "\n" narrow));
   check "box: rules fit" (Resume.cols (List.hd narrow) <= 40 && Resume.cols (List.nth narrow (List.length narrow - 1)) <= 40);
+  check "note: pastes whole" (contains "   # last active " all);
+  (* What the cage writes is printed on the host: control characters,
+     links, FIFOs and relative names are ignored, and nothing blocks. *)
+  List.iteri
+    (fun i p -> write (Printf.sprintf "%s/2%02d" sh i) (p ^ "\n"))
+    [ "/work/\027]52;c;eHg=\007"; "/work/\194\155c"; "/work/\xff"; "/work/\226\128\174x"; "relative"; "" ];
+  Unix.mkfifo (sh ^ "/300") 0o600;
+  write (home ^ "/outside") "/etc\n";
+  Unix.symlink (home ^ "/outside") (sh ^ "/301");
+  Unix.symlink "/dev/zero" (sh ^ "/302");
+  check "hostile shell files ignored" (Resume.shell_dirs ~home ~session:(Some "s1") = [ "/work/b"; "/work/a" ]);
+  write cf2 "{\"cwd\":\"/work/\027[2Jx\"}\n";
+  check "hostile cwd ignored" (Resume.first_cwd cf2 = None);
+  Unix.unlink cf2; Unix.mkfifo cf2 0o600;
+  check "transcript FIFO ignored" (Resume.first_cwd cf2 = None);
+  Unix.unlink cf2;
+  write cf2 ("{\"cwd\":\"/work\"}\n" ^ String.make 400000 'x');
+  check "long transcript: its head" (Resume.first_cwd cf2 = Some "/work");
+  check "plain" (Util.is_plain "/work/\195\169t\195\169 x" && not (Util.is_plain "a\tb"));
   ignore (Sys.command ("rm -rf " ^ Filename.quote home));
   (* init.sh: forgets the last job's shells, and the profile hook
      comes after ~/.bashrc inside the heredoc. *)
@@ -1347,6 +1565,7 @@ let cases =
     "panes", test_panes;
     "skills", test_skills;
     "slurm", test_slurm;
+    "broker-lock", test_broker_lock;
     "gitconfig", test_gitconfig;
     "init", test_init;
     "host-configs", test_host_configs;

@@ -31,17 +31,20 @@ val rows_of : vms:Ls.vm_row list -> cages:(Cage.t * Cage.status) list -> row lis
 (** The Slurm view (key [b] on an Apptainer session with
     [apptainer.slurm.submit] on): the jobs its project's cages submitted,
     the budget they use, the limits, the last refusals. Keys: [a] approve
-    a job held for approval, [n] cancel the selected job, [p] pause or
+    a job held for approval (asks first), [n] cancel the selected job, [p] pause or
     resume the session's submissions, [X] cancel all its jobs, [q] back. *)
-type slurm_confirm = Deny of string | Cancel_all
+type slurm_confirm = Approve of { id : string; name : string; why : string } | Deny of string | Cancel_all
 
 type slurm_view = {
   sv_row : row;
   sv_dir : string;  (** the session dir *)
   sv_status : Slurm_broker.status;
-  sv_cursor : int;
+  sv_cursor : int;  (** -1: nothing selected *)
   sv_confirm : slurm_confirm option;
 }
+
+val cursor_after : before:Slurm_broker.job_row list -> after:Slurm_broker.job_row list -> int -> int
+(** Where the cursor goes on a refresh: with its job; -1 when it is gone. *)
 
 val budget_lines : Slurm_broker.status -> string list
 

@@ -166,8 +166,17 @@ val parse_cputime : string -> (string * int) list
 val cpu_hours_charged :
   sacct:(string list -> (string * int) list) ->
   now:float -> window:int -> live_bases:string list -> entry list -> float
-(** Within the window: a live job's reserve, a finished one's use
-    ([sacct]), else its reserve. *)
+(** Every live job's reserve, whenever it was submitted; within the
+    window, a finished one's use ([sacct]), else its reserve. *)
+
+val with_cpus : plan -> mine:int -> plan
+(** The plan with the CPUs Slurm gives the job at once, when more than asked. *)
+
+val held_now :
+  ?before:int -> s:string -> sacct:(string list -> (string * int) list) -> window:int ->
+  project_live:(string * int * string) list -> unit -> held
+(** What the project holds and spent. [before]: count only jobs with a
+    lower id. *)
 
 (** {1 On the host} *)
 
@@ -190,6 +199,7 @@ type status = {
   st_jobs : job_row list;
   st_used_cpus : int;
   st_held : held;
+  st_broker : Broker_lock.state;
   st_refusals : string list;
 }
 
@@ -225,8 +235,8 @@ val id_of_file : string -> string option
 (** {1 The broker} *)
 
 val broker : s:string -> unit
-(** Serves the mailbox until a signal. Exits at once if another broker
-    holds the session's lock. *)
+(** Serves the mailbox until a signal. While another live
+    broker holds the session's lock it stands by ({!Broker_lock}). *)
 
 val shim_script : string
 (** /etc/corral/bin/{sbatch,squeue,scancel,sacct}. *)

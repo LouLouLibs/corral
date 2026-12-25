@@ -209,8 +209,11 @@ with it.
 `corral-pane edit FILE` is the cage's `$VISUAL` (through the one-word
 `corral-edit`), for Ctrl-G in Claude and Codex. It sends `edit` with the
 file's text (at most 60 KB) from `$CORRAL_PANE`, polls `check` every 0.4 s
-until the float is gone, writes the returned `text` over the file, and
-exits 0 (both harnesses drop the edit on a non-zero exit). No broker, no
+until the float is gone, writes the returned `text` over the file (through
+a private `mktemp` file), and exits 0. A text that cannot be read back (over
+64 KB, or no longer a regular file) comes as `edit_error`: the client says
+so and exits 1, the file is unchanged, and the broker moves the edit dir to
+`$S/panes/edit-kept/` for 7 days, with its path in `broker.log`. No broker, no
 `$CORRAL_PANE`, no such file, a big one or a refused `edit`: the cage's
 `$EDITOR` in place.
 
@@ -266,7 +269,9 @@ the cage steer a host file operation. Rules:
   (`$REX_BLOCK` set) and the policy has `apptainer.panes.enable`. It runs
   detached on that host. That pane becomes its home pane.
 - **One per session:** a `lockf` on `$S/panes/broker.lock`. A second start
-  sees the lock and does nothing.
+  sees a live holder's heartbeat and does nothing; a lock left by a crashed
+  host is replaced after 90 s (docs/dev/slurm.md, "One broker, and a crashed
+  node").
 - **Ends** when the Slurm job ends (checked every 30 s with `squeue`: a
   state outside RUNNING, PENDING, CONFIGURING, COMPLETING, SUSPENDED and
   RESIZING, or "Invalid job id", means ended), when `$S/job.id` names
