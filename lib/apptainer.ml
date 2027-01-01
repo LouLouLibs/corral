@@ -351,6 +351,10 @@ let with_host_configs ?list_dir ?is_dir ~home (p : Policy.t) : Policy.t =
     in
     { p with agent = set p.agent; extra_agents = List.map set p.extra_agents }
 
+(* Where the agent looks for user-level skills, under its config dir. *)
+let skills_subdir (a : Policy.agent) =
+  match a.preset with "antigravity" -> "config/skills" | _ -> "skills"
+
 let agent_init (p : Policy.t) (a : Policy.agent) =
   let b = Buffer.create 1024 in
   let add = Buffer.add_string b in
@@ -394,7 +398,7 @@ fi
    | Policy.Symlinks ->
        (* Link every top-level entry of the RO bind, except what must be
           a real (writable, persistent) path here. *)
-       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file; "skills" ] in
+       let keep = a.state_dirs @ a.state_files @ a.sync_files @ [ a.instructions_file; List.hd (String.split_on_char '/' (skills_subdir a)) ] in
        if bind then begin
          add (Printf.sprintf "keep=(%s)\n" (words keep));
          add
@@ -433,11 +437,11 @@ done
      a skill the host dropped goes, one the cage made itself stays. *)
   add
     (Printf.sprintf
-       {|sk="$config_dir/skills"
+       {|sk="$config_dir/%s"
 [ -L "$sk" ] && rm -f "$sk"
 mkdir -p "$sk"
 for e in "$sk"/*; do [ -L "$e" ] && rm -f "$e"; done
-for src in "$ro_bind/skills" %s; do
+for src in "$ro_bind/%s" %s; do
   [ -d "$src" ] || continue
   for e in "$src"/*; do [ -e "$e" ] && ln -sfn "$e" "$sk/$(basename "$e")"; done
 done
@@ -446,6 +450,7 @@ for d in %s/*/; do
   n="$(basename "$d")"; rm -rf "${sk:?}/$n"; cp -r "$d" "$sk/$n"; chmod -R u+w "$sk/$n"
 done
 |}
+       (skills_subdir a) (skills_subdir a)
        (if skill_binds p a = [] then "" else q (skills_mount a))
        (q (etc ^ "/skills")));
   add

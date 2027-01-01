@@ -542,24 +542,24 @@
   # `Policy.extraAgents`. The host-side config dir (configHost) is
   # launcher-injected at boot, not set here.
   AgentProfile = {
-    preset | [| 'claude, 'codex |] | default = 'claude,
+    preset | [| 'claude, 'codex, 'antigravity |] | default = 'claude,
 
     # Identity of this agent within the session. Names the `<name>-run`
     # wrapper, the agent's state namespace under the RW state dir, and its
     # tmux window. Must be unique across `agent` + `extraAgents`, and a
     # bare word (it becomes a command name and a path segment).
     name | String
-      | default = preset |> match { 'claude => "claude", 'codex => "codex" },
+      | default = preset |> match { 'claude => "claude", 'codex => "codex", 'antigravity => "agy" },
 
     # nixpkgs attr delivering the binary. Added to the guest closure
     # automatically for every declared agent — do NOT also list it in
     # `tools`.
     package | String
-      | default = preset |> match { 'claude => "claude-code", 'codex => "codex" },
+      | default = preset |> match { 'claude => "claude-code", 'codex => "codex", 'antigravity => "antigravity-cli" },
 
     # Binary the run wrapper execs.
     command | String
-      | default = preset |> match { 'claude => "claude", 'codex => "codex" },
+      | default = preset |> match { 'claude => "claude", 'codex => "codex", 'antigravity => "agy" },
 
     # Flags baked into the prompts-off run wrapper. The VM is the
     # boundary, so dangerous mode is the default — nothing left to prompt
@@ -571,12 +571,13 @@
       | default = preset |> match {
         'claude => ["--dangerously-skip-permissions"],
         'codex => ["--dangerously-bypass-approvals-and-sandbox"],
+        'antigravity => ["--dangerously-skip-permissions"],
       },
 
     # Filename of the auto-generated session-context file, exposed in the
     # guest as ~/<configDir>/<instructionsFile>.
     instructionsFile | String
-      | default = preset |> match { 'claude => "CLAUDE.md", 'codex => "AGENTS.md" },
+      | default = preset |> match { 'claude => "CLAUDE.md", 'codex => "AGENTS.md", 'antigravity => "GEMINI.md" },
 
     # Per-project memory appended to the auto-generated VM context. The
     # launcher renders both into ~/<configDir>/<instructionsFile> so the
@@ -589,18 +590,18 @@
     # dotfile basename, but a nested path is fine — e.g. relocating codex
     # to ~/.config/codex via CODEX_HOME (see configEnv).
     configDir | String
-      | default = preset |> match { 'claude => ".claude", 'codex => ".config/codex" },
+      | default = preset |> match { 'claude => ".claude", 'codex => ".config/codex", 'antigravity => ".gemini" },
 
     # RO config-bind mountpoint inside the guest.
     configGuest | String
-      | default = preset |> match { 'claude => "/var/lib/claude", 'codex => "/var/lib/codex" },
+      | default = preset |> match { 'claude => "/var/lib/claude", 'codex => "/var/lib/codex", 'antigravity => "/var/lib/antigravity" },
 
     # Env var pointing the agent at its guest-side config dir ("" = none,
     # the agent finds it by convention). codex hardcodes ~/.codex unless
     # CODEX_HOME says otherwise, so a relocated configDir MUST set this or
     # the guest agent reads a directory nobody wrote to.
     configEnv | String
-      | default = preset |> match { 'claude => "", 'codex => "CODEX_HOME" },
+      | default = preset |> match { 'claude => "", 'codex => "CODEX_HOME", 'antigravity => "" },
 
     # How ~/<configDir> is built inside the guest:
     #
@@ -616,24 +617,28 @@
     #   helper binaries (codex-linux-sandbox, codex-execve-wrapper) into
     #   CODEX_HOME/tmp. A symlink farm cannot express that, and sqlite
     #   would scatter -wal/-shm sidecars across the two filesystems.
+    #   antigravity is the same kind: conversations, sqlite DBs, its login
+    #   and a daemon dir all live under ~/.gemini/antigravity-cli.
     configMode | [| 'symlinks, 'writable |]
-      | default = preset |> match { 'claude => 'symlinks, 'codex => 'writable },
+      | default = preset |> match { 'claude => 'symlinks, 'codex => 'writable, 'antigravity => 'writable },
 
     # 'writable only: files COPIED from the RO config bind into the
     # writable config dir at boot. The host copy stays authoritative —
     # the guest's edits are re-seeded over on the next boot and never
     # reach the host. This is deliberate for credentials: the guest can
     # refresh its own copy of auth.json without the host being logged out
-    # by a rotated refresh token.
+    # by a rotated refresh token. antigravity seeds nothing: the guest has
+    # its own login (`agy login`), kept in its state across restarts.
     seedFiles | Array String
       | default = preset |> match {
         'claude => [],
         'codex => ["auth.json", "config.toml"],
+        'antigravity => [],
       },
 
     # RW task-tracker nest under configGuest ("" = none).
     taskDir | String
-      | default = preset |> match { 'claude => "tasks", 'codex => "" },
+      | default = preset |> match { 'claude => "tasks", 'codex => "", 'antigravity => "" },
 
     # 'symlinks only: the writable layout the home-init service redirects
     # to the RW state dir so it persists across restarts — subdirs, files
@@ -645,11 +650,12 @@
           [ "projects", "todos", "session-env", "shell-snapshots",
             "file-history", "paste-cache" ],
         'codex => [],
+        'antigravity => [],
       },
     stateFiles | Array String
-      | default = preset |> match { 'claude => ["history.jsonl"], 'codex => [] },
+      | default = preset |> match { 'claude => ["history.jsonl"], 'codex => [], 'antigravity => [] },
     homeStateFiles | Array String
-      | default = preset |> match { 'claude => [".claude.json"], 'codex => [] },
+      | default = preset |> match { 'claude => [".claude.json"], 'codex => [], 'antigravity => [] },
 
     # 'symlinks only (needs a state dir): files inside configDir that the
     # agent replaces ATOMICALLY (write-temp + rename) rather than writing
@@ -666,10 +672,10 @@
 
     # Container backends (Apptainer, Docker), auth = 'bind only: more host
     # dirs of skills, RELATIVE to $HOME, bound read-only into the cage and
-    # linked into ~/<configDir>/skills next to the config dir's own skills
-    # and corral's. Missing dirs are skipped. codex keeps user skills in
+    # linked into ~/<configDir>/skills (antigravity: ~/.gemini/config/skills)
+    # next to the config dir's own skills and corral's. Missing dirs are skipped. codex keeps user skills in
     # ~/.codex/skills even when CODEX_HOME points elsewhere.
     skillsHost | Array String
-      | default = preset |> match { 'claude => [], 'codex => [".codex/skills"] },
+      | default = preset |> match { 'claude => [], 'codex => [".codex/skills"], 'antigravity => [] },
   },
 }

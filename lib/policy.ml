@@ -186,7 +186,7 @@ type session = {
 }
 
 (* Neutral agent profile. The contract carries a [preset] ('claude |
-   'codex) that expands — in Nickel — into the concrete defaults below;
+   'codex | 'antigravity) that expands — in Nickel — into the concrete defaults below;
    the launcher reads them as plain data. The base guest is wired off
    these fields so it carries no literal agent name. *)
 (* How the guest builds ~/<config_dir>. [Symlinks] is claude's model (a
@@ -629,10 +629,16 @@ let parse_config_mode j =
 (* Preset-derived fallbacks for the fields added after PR-A. Fixtures and
    hand-built JSON that predate them still parse: an older policy.json is
    a claude-shaped single agent. *)
-let default_name_of_preset = function "codex" -> "codex" | _ -> "claude"
-let default_package_of_preset = function "codex" -> "codex" | _ -> "claude-code"
+let default_name_of_preset = function
+  | "codex" -> "codex"
+  | "antigravity" -> "agy"
+  | _ -> "claude"
+let default_package_of_preset = function
+  | "codex" -> "codex"
+  | "antigravity" -> "antigravity-cli"
+  | _ -> "claude-code"
 let default_config_env_of_preset = function "codex" -> "CODEX_HOME" | _ -> ""
-let default_config_mode_of_preset = function "codex" -> Writable | _ -> Symlinks
+let default_config_mode_of_preset = function "codex" | "antigravity" -> Writable | _ -> Symlinks
 
 let parse_agent j =
   let preset = in_field "preset" must_string j in

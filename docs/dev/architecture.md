@@ -34,7 +34,7 @@ Four pieces, one boundary:
 - **The guest.** `nix/guest/_guest.nix`: tmpfs root, an erofs `/nix/store`
   holding only what the policy needs, `/work` bridged with carve-outs, no
   sudo, an unprivileged agent user. The guest is **agent-neutral**: a
-  data-driven profile per agent (`preset = 'claude | 'codex`) drives the run
+  data-driven profile per agent (`preset = 'claude | 'codex | 'antigravity`) drives the run
   wrapper, the config bind, the instructions file and the state layout.
 - **Per-session networking.** Each session claims a slot (`vm-tap<i>`, its own
   subnet and MAC), so VMs run concurrently.

@@ -39,7 +39,7 @@ shared base. Use `| force` to replace an explicit value.
   and `env`. Scope defaults to `'agent`. Use `scope = 'proxy` with
   `proxyAuth` for proxy-injected credentials.
 - Set `agent` and `extraAgents` with distinct names and presets
-  `'claude` or `'codex`. Put per-agent guidance in `instructions`.
+  `'claude`, `'codex` or `'antigravity`. Put per-agent guidance in `instructions`.
 - `tools` lists nixpkgs attributes. Rebuild container images for new
   tools. Use `resources.vcpu` and `resources.memMb` for sizing.
 - `startup.commands` runs in `/work`. Each entry has a `command` and

@@ -86,17 +86,17 @@ let c = import "/run/current-system/sw/share/corral/contract.ncl" in
 ## Agents
 
 `agent` is the session's default agent, and `extraAgents` adds more to the
-same VM. A `preset` (`'claude` or `'codex`) fills in everything else: package,
+same VM. A `preset` (`'claude`, `'codex` or `'antigravity`) fills in everything else: package,
 command, run flags, config dir, instructions file, state layout.
 
 Inside the guest:
 
-- `<name>-run` (`claude-run`, `codex-run`) runs the agent with its baked-in
+- `<name>-run` (`claude-run`, `codex-run`, `agy-run`) runs the agent with its baked-in
   flags (`--dangerously-skip-permissions` for claude). `agent-run` is the
   default agent's.
 - The bare binary stays on `$PATH` with its own prompts on.
 - `agent.instructions` is appended to the agent's instructions file
-  (`CLAUDE.md` / `AGENTS.md`) along with the auto-generated VM context. See
+  (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`) along with the auto-generated VM context. See
   [what the agent is told](inside-the-vm.md#what-the-agent-is-told).
 
 Declaring an agent puts its package in the guest, so it doesn't also go in
@@ -113,12 +113,13 @@ VM never starts an agent by itself.
 | `configMode` | Used by | Shape |
 |---|---|---|
 | `'symlinks` | claude | `~/.claude` is a dir of links into the RO bind; listed `stateDirs` / `stateFiles` / `homeStateFiles` point into the state dir; `syncFiles` are copied in and synced back |
-| `'writable` | codex | the config dir *is* the state namespace, with `seedFiles` copied in from the host at boot |
+| `'writable` | codex, antigravity | the config dir *is* the state namespace, with `seedFiles` copied in from the host at boot |
 
 codex needs `'writable` because it keeps sqlite databases at the root of
 `CODEX_HOME`, refreshes `auth.json` in place, and executes helper binaries it
 extracts there. It also needs `configEnv = "CODEX_HOME"`, or it would read
-`~/.codex`. How logins fit into this is covered in
+`~/.codex`. antigravity keeps its databases and login under `~/.gemini` the same
+way, and seeds nothing from the host. How logins fit into this is covered in
 [Credentials and logins](credentials.md).
 
 ## Pattern: an agent identity bundle

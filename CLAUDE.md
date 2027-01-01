@@ -5,7 +5,7 @@ It shells out to `nix build` + `microvm-run`, spawns virtiofsds for the
 shares, and runs an egress MITM proxy (`corral-egress-proxy`) inside the guest.
 
 The launcher is agnostic to what runs inside the VM: agents are wired
-from neutral profiles (a `preset` — `'claude` or `'codex` — expands to the
+from neutral profiles (a `preset` — `'claude`, `'codex` or `'antigravity` — expands to the
 command, flags, config dir, instructions file and state layout that agent
 needs). A session can declare several agents (`agent` plus `extraAgents`);
 each gets its own `<name>-run` wrapper, read-only config bind,

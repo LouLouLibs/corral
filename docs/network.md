@@ -57,6 +57,7 @@ Common entries:
 | Claude Code | `api.anthropic.com`, `platform.claude.com` |
 | claude.ai connectors (usually **left out**) | `mcp-proxy.anthropic.com`; see [connectors](connectors.md) |
 | codex | `chatgpt.com`, `auth.openai.com` |
+| antigravity (`agy`) | `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`; check the proxy log for more |
 | Python | `pypi.org`, `files.pythonhosted.org` |
 | Julia | `pkg.julialang.org`, `storage.julialang.net` (+ regional mirrors) |
 | R | `cloud.r-project.org` |
