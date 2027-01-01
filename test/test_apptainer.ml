@@ -181,6 +181,24 @@ let test_wrappers () =
   check "bin/ first on PATH"
     (contains "export PATH=/etc/corral/bin:/bin:/usr/bin" (Apptainer.profile p))
 
+(* 'antigravity: no shim (codex's -c is agy's --continue), a writable
+   config dir, and skills where agy looks for them. *)
+let test_antigravity () =
+  let p = policy () in
+  let agy =
+    { p.agent with preset = "antigravity"; name = "agy"; package = "antigravity-cli"; command = "agy";
+      instructions_file = "GEMINI.md"; config_dir = ".gemini"; config_guest = "/var/lib/antigravity";
+      config_mode = Policy.Writable; seed_files = []; state_dirs = []; state_files = [];
+      home_state_files = []; sync_files = [] }
+  in
+  let p = { p with extra_agents = [ agy ] } in
+  check "no agy shim" (not (List.mem_assoc "agy" (Apptainer.wrappers p)));
+  let init = Apptainer.init_script p in
+  bash_n "init with agy" init;
+  check "agy skills dir" (contains "sk=\"$config_dir/config/skills\"" init);
+  check "claude skills dir unchanged" (contains "sk=\"$config_dir/skills\"" init);
+  check "agy package in the image's tools" (List.mem "antigravity-cli" (Apptainer.image_tools p))
+
 let run_capture ?(env = [||]) ?(stdin = "") argv =
   let env = Array.append env (Unix.environment ()) in
   let ic, oc, ec = Unix.open_process_args_full (List.hd argv) (Array.of_list argv) env in
@@ -1571,6 +1589,7 @@ let cases =
     "job-airgap", test_job_airgap;
     "profile", test_profile;
     "wrappers", test_wrappers;
+    "antigravity", test_antigravity;
     "panes", test_panes;
     "skills", test_skills;
     "slurm", test_slurm;

@@ -12,6 +12,7 @@ the guest can see, and which setup to pick.
 | Claude: setup-token (default for guests) | `secrets` → `$CLAUDE_CODE_OAUTH_TOKEN` | yes | yes (file on the host) |
 | Claude: the guest's own login | `agent.syncFiles = [".credentials.json"]` + `/login` once | yes | yes (state dir) |
 | codex: `auth.json` | copied from the host at each boot (`seedFiles`) | yes | no, re-copied from the host |
+| antigravity: the guest's own login | `agy login` once in the guest | yes | yes (state dir) |
 | GitHub token / App key | `secrets` with `scope = 'agent` | yes | yes (file on the host) |
 | API keys the agent must not see | `secrets` with `scope = 'proxy` + `proxyAuth` | **no**, injected by the proxy | yes |
 
@@ -22,7 +23,7 @@ needs to see belongs in `scope = 'proxy`.
 ## Where the agent's config comes from
 
 With `auth = 'bind` (what a project policy normally uses), the host's agent
-config dir (`~/.claude`, `~/.config/codex`) is mounted **read-only** in the
+config dir (`~/.claude`, `~/.config/codex`, `~/.gemini`) is mounted **read-only** in the
 guest. Your settings, skills, plugins and statusline are the same inside and
 out, and the guest can't change them.
 
@@ -125,6 +126,15 @@ boot by copying `seedFiles` (`auth.json`, `config.toml`). Because it is a copy,
 a refresh inside the guest never reaches the host, so a VM can't log the host
 out. The flip side: the guest's refreshed `auth.json` is replaced by the host's
 copy at the next boot.
+
+## antigravity
+
+The Antigravity CLI (`agy`) keeps its login, conversations and databases under
+`~/.gemini`. Its config dir is **writable** and nothing is seeded from the host,
+so run `agy login` once per guest. That login persists in the state dir (in
+`$HOME`, for the container backends) and is separate from the host's. The
+host's `~/.gemini` is still bound read-only at `/var/lib/antigravity`, so the
+agent can read what is in it.
 
 ## GitHub and other tokens
 

@@ -114,25 +114,25 @@ Read only by `corral docker`. See [Docker or Podman](docker/index.md).
 an **agent profile**, where `preset` fills in every other field. See
 [Agents](policies.md#agents).
 
-| Field | Type | Default (`'claude` / `'codex`) | Meaning |
+| Field | Type | Default (`'claude` / `'codex` / `'antigravity`) | Meaning |
 |---|---|---|---|
-| `preset` | `'claude` \| `'codex` | `'claude` | Picks the defaults below. |
-| `name` | string | `claude` / `codex` | Names `<name>-run`, the state namespace, the tmux window. Must be unique. |
-| `package` | string | `claude-code` / `codex` | nixpkgs attribute added to the guest. |
-| `command` | string | `claude` / `codex` | Binary the run wrapper executes. |
-| `flags` | [string] | `--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox` | Baked into `<name>-run`. |
+| `preset` | `'claude` \| `'codex` \| `'antigravity` | `'claude` | Picks the defaults below. |
+| `name` | string | `claude` / `codex` / `agy` | Names `<name>-run`, the state namespace, the tmux window. Must be unique. |
+| `package` | string | `claude-code` / `codex` / `antigravity-cli` | nixpkgs attribute added to the guest. |
+| `command` | string | `claude` / `codex` / `agy` | Binary the run wrapper executes. |
+| `flags` | [string] | `--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox` / `--dangerously-skip-permissions` | Baked into `<name>-run`. |
 | `instructions` | string | `""` | Project guidance appended to the agent's instructions file. |
-| `instructionsFile` | string | `CLAUDE.md` / `AGENTS.md` | Name of that file. |
-| `configDir` | string | `.claude` / `.config/codex` | The agent's config dir, relative to `$HOME`. |
-| `configGuest` | string | `/var/lib/claude` / `/var/lib/codex` | Where the read-only host copy is mounted in the guest. |
-| `configEnv` | string | `""` / `CODEX_HOME` | Variable pointing the agent at its config dir. |
-| `configMode` | `'symlinks` \| `'writable` | `'symlinks` / `'writable` | How the config dir is built; see [the table](policies.md#how-the-agent-s-config-dir-is-built). |
-| `seedFiles` | [string] | `[]` / `auth.json`, `config.toml` | `'writable`: copied from the host at every boot. |
-| `stateDirs` | [string] | `projects`, `todos`, `session-env`, `shell-snapshots`, `file-history`, `paste-cache` / `[]` | `'symlinks`: subdirs kept in the state dir. |
-| `stateFiles` | [string] | `history.jsonl` / `[]` | `'symlinks`: files in the config dir kept in the state dir (written in place). |
-| `homeStateFiles` | [string] | `.claude.json` / `[]` | Files next to the config dir in `$HOME`, kept in the state dir. |
+| `instructionsFile` | string | `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` | Name of that file. |
+| `configDir` | string | `.claude` / `.config/codex` / `.gemini` | The agent's config dir, relative to `$HOME`. |
+| `configGuest` | string | `/var/lib/claude` / `/var/lib/codex` / `/var/lib/antigravity` | Where the read-only host copy is mounted in the guest. |
+| `configEnv` | string | `""` / `CODEX_HOME` / `""` | Variable pointing the agent at its config dir. |
+| `configMode` | `'symlinks` \| `'writable` | `'symlinks` / `'writable` / `'writable` | How the config dir is built; see [the table](policies.md#how-the-agent-s-config-dir-is-built). |
+| `seedFiles` | [string] | `[]` / `auth.json`, `config.toml` / `[]` | `'writable`: copied from the host at every boot. |
+| `stateDirs` | [string] | `projects`, `todos`, `session-env`, `shell-snapshots`, `file-history`, `paste-cache` / `[]` / `[]` | `'symlinks`: subdirs kept in the state dir. |
+| `stateFiles` | [string] | `history.jsonl` / `[]` / `[]` | `'symlinks`: files in the config dir kept in the state dir (written in place). |
+| `homeStateFiles` | [string] | `.claude.json` / `[]` / `[]` | Files next to the config dir in `$HOME`, kept in the state dir. |
 | `syncFiles` | [string] | `[]` | `'symlinks`: files the agent replaces atomically, restored at boot and copied back on change. `[".credentials.json"]` gives a VM [its own login](credentials.md#option-b-the-guest-s-own-login). |
-| `taskDir` | string | `tasks` / `""` | Writable task-tracker dir under `configGuest`. |
+| `taskDir` | string | `tasks` / `""` / `""` | Writable task-tracker dir under `configGuest`. |
 
 ## The contract, verbatim
 

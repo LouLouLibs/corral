@@ -293,7 +293,7 @@ type startup = {
 }
 
 (** Neutral agent profile. The contract carries a [preset] (['claude] |
-    ['codex]) that expands — in Nickel — into the concrete defaults
+    ['codex] | ['antigravity]) that expands — in Nickel — into the concrete defaults
     below; the launcher reads them as plain data so the base guest is
     wired off these fields and carries no literal agent name.
 

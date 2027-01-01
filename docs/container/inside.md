@@ -27,7 +27,7 @@ comes from and where it differs.
 
 ## Agents
 
-Run the agents as `claude` and `codex`. The microVM's `<name>-run` wrappers
+Run the agents as `claude`, `codex` and `agy`. The microVM's `<name>-run` wrappers
 are not made in the cage.
 
 `codex` is a shim in `/etc/corral/bin`, which comes first on `PATH`.
@@ -45,7 +45,8 @@ backend's inside skill, `corral-inside-apptainer` or
 `corral-inside-docker` (from `skills/` in the corral repo): what persists,
 how to diagnose a denied fetch, and how to use `corral-pane`. Corral stages
 it in `/etc/corral/skills/`, and `init.sh` copies it into
-`~/<configDir>/skills/`.
+`~/<configDir>/skills/` (for antigravity, `~/.gemini/config/skills/`, where
+`agy` looks).
 
 That dir is rebuilt at each start. It also links the skills in the host's
 `~/<configDir>/skills` when the config is bound (`auth = 'bind`), so your
